@@ -271,6 +271,7 @@ function Window:close()
             self:animate(pane,{Size=offset(pane.Size.X.Offset,0)},.1,function() old:Destroy() end)
         else old:Destroy() end
     end
+    self.tipOwner=nil
     self.tooltip.Visible=false
     self:updateCursor()
 end
@@ -384,18 +385,71 @@ function Window:Notify(title,msg,seconds)
     self:animate(line,{Size=offset(0,2)},duration,dismiss)
     return dismiss
 end
+local function tipPosition(row,origin,sz,width,height,x)
+    local a,b=row.AbsolutePosition-origin,row.AbsoluteSize
+    local right=a.X+b.X+10
+    local top=a.Y-height-9
+    local left=math.floor(x-width/2)
+    if right+width<=sz.X-8 then
+        left,top=right,a.Y+(b.Y-height)/2
+    elseif top<8 then
+        top=a.Y+b.Y+9
+    end
+    return math.clamp(math.floor(left),8,sz.X-width-8),math.clamp(math.floor(top),8,sz.Y-height-8)
+end
+
 function Window:tip(o,txt)
-    if not txt then return end
-    o.MouseEnter:Connect(function(x,y)
-        if self.popup then return end
+    if not txt or txt=="" then return end
+    local function leave()
+        if self.tipOwner~=o or self.dead then return end
+        self.tipOwner=nil
+        self.tooltip.Visible=false
+    end
+    o.MouseEnter:Connect(function(xAtEnter)
+        if self.dead or self.popup or not self.visible or self.minimized then return end
         local t=self.tooltip
-        t.Text=txt
-        local sz=self.host.AbsoluteSize
-        local pos=V(x,y)-self.host.AbsolutePosition
-        t.Position=offset(math.clamp(pos.X+10,0,math.max(0,sz.X-224)),math.max(0,pos.Y-54))
-        t.Visible=true
+        t.Visible=false
+        self.tipOwner=o
+        local ticket={}
+        self.tipTicket=ticket
+        local function current()
+            return not self.dead and self.tipOwner==o and self.tipTicket==ticket
+                and self.visible and not self.minimized and not self.popup and o.Visible and o.Parent
+        end
+        task.delay(.23,function()
+            if not current() then return end
+            local sz=self.host.AbsoluteSize
+            if sz.X<64 or sz.Y<48 then return end
+            local limit=math.min(244,math.floor(sz.X)-40)
+            local params=Instance.new("GetTextBoundsParams")
+            params.Text=tostring(txt)
+            params.Font=self.tipText.FontFace
+            params.Size=self.tipText.TextSize
+            params.Width=limit
+            local service=game:GetService("TextService")
+            local ok,bounds=pcall(service.GetTextBoundsAsync,service,params)
+            params:Destroy()
+            if not current() then return end
+            if not ok then
+                bounds=service:GetTextSize(tostring(txt),14,Enum.Font.GothamMedium,V(limit,10000))
+            end
+            local width=math.min(limit,math.ceil(bounds.X)+3)+24
+            local height=math.min(sz.Y-16,math.max(30,math.ceil(bounds.Y)+16))
+            local origin=self.host.AbsolutePosition
+            local x,y=tipPosition(o,origin,sz,width,height,xAtEnter-origin.X)
+            x,y=x-4,y-4
+            self.tipText.Text=tostring(txt)
+            t.Size=offset(width+8,height+8)
+            t.Position=offset(x,y+3)
+            t.GroupTransparency=1
+            t.Visible=true
+            self:animate(t,{GroupTransparency=0,Position=offset(x,y)},.14)
+        end)
     end)
-    o.MouseLeave:Connect(function() self.tooltip.Visible=false end)
+    o.MouseLeave:Connect(leave)
+    o:GetPropertyChangedSignal("AbsolutePosition"):Connect(leave)
+    o:GetPropertyChangedSignal("Visible"):Connect(leave)
+    o.Destroying:Connect(leave)
 end
 
 local function clamp(v,a,b)
@@ -897,10 +951,13 @@ function Window:layoutKeys()
             place(binding.trayRow,binding.Value~=nil and binding.Value~=self.key and binding.Mode~="Always")
         end
     end
-    local height=math.min(y,math.max(28,self.host.AbsoluteSize.Y-70))
+    local empty=y==0
+    self.emptyKeys.Visible=empty
+    self.keyList.Visible=not empty
+    local height=empty and 24 or math.min(y,math.max(28,self.host.AbsoluteSize.Y-70))
     self.keys.Size=offset(194,38+height)
     self.keyList.CanvasSize=offset(0,y)
-    self.keys.Visible=self.showKeys and y>0
+    self.keys.Visible=self.showKeys
 end
 local function uptime(seconds)
     if seconds<60 then return seconds.."s up",1 end
@@ -1033,6 +1090,7 @@ local function createKeyTray(w,enabled)
     icon(w,w.keys,"keyboard",10,9,15,ink)
     label(w.keys,"Keybinds",32,0,150,32,14,ink,"SemiBold")
     w.keyList=scroll(w.keys,5,33,U(1,-8,1,-37))
+    w.emptyKeys=label(w.keys,"No binds active",12,32,170,26,13,muted)
     w.showKeys=enabled
     w:layoutKeys()
 end
@@ -1630,7 +1688,7 @@ function Window:SetWindowSize(width,height)
     local sz=self.host.AbsoluteSize
     if sz.X<10 or sz.Y<10 then return end
     self.requested=V(width,height)
-    local clearance=self.strip and 74 or 0
+    local clearance=self.strip and 86 or 0
     local scale=math.min(1,(sz.X-10)/484,(sz.Y-10)/(340+clearance))
     self.scale.Scale=math.max(.1,scale)
     self.width=math.clamp(width,484,math.max(484,(sz.X-10)/self.scale.Scale))
@@ -1768,7 +1826,7 @@ function Window:syncStrip()
     local show=self.visible and not self.minimized
     self:ShowWatermark(self.watermarkEnabled)
     if show then self.strip.Visible=true end
-    self:animate(self.strip,{GroupTransparency=show and 0 or 1,Position=U(.5,0,0,show and -8 or -3)},.16,function()
+    self:animate(self.strip,{GroupTransparency=show and 0 or 1,Position=U(.5,0,0,show and -14 or -9)},.16,function()
         self.strip.Visible=show
     end)
 end
@@ -2104,16 +2162,18 @@ function Library:CreateWindow(o)
         button.MouseLeave:Connect(function() w:animate(glyph,{Rotation=0,ImageColor3=dim},.18) end)
     end
     attachSearch(w,w.bar)
-    w.tooltip=label(w.host,"",0,0,222,46,13,ink,"Medium","Center")
-    w.tooltip.TextWrapped=true
-    w.tooltip.ZIndex=70
-    w.tooltip.BackgroundColor3=field
-    w.tooltip.BackgroundTransparency=0
-    w.tooltip.Visible=false
-    round(w.tooltip,radius.control)
-    stroke(w.tooltip)
+    local tip=new("CanvasGroup",w.host,{Name="Tooltip",BackgroundTransparency=1,BorderSizePixel=0,
+        Visible=false,Interactable=false,ZIndex=70})
+    w.tooltip=tip
+    local bubble=frame(tip,4,4,U(1,-8,1,-8),0,nil,9)
+    shadow(bubble,9)
+    local fill=frame(bubble,0,0,U(1,0,1,0),0,white,9)
+    gradient(fill,hex("141414"),hex("080808"))
+    stroke(fill,hex("393939"),.28)
+    w.tipText=label(fill,"",12,0,U(1,-24,1,0),0,14,ink,"Medium")
+    w.tipText.TextWrapped=true
     createWatermark(w,o.Title or "Aetheris",o.Watermark~=false)
-    createKeyTray(w,o.KeybindTray==true)
+    createKeyTray(w,o.KeybindTray~=false)
     w.toasts=frame(w.host,0,0,276,0)
     w.toasts.Position=U(1,-292,1,-16)
     w.toasts.ZIndex=80
@@ -2269,7 +2329,7 @@ end
 local function attachStrip(w,title)
     if w.strip then return end
     local strip=new("CanvasGroup",w.panel,{Name="SessionStrip",Size=offset(410,28),
-        AnchorPoint=V(.5,1),Position=U(.5,0,0,-3),GroupTransparency=1,
+        AnchorPoint=V(.5,1),Position=U(.5,0,0,-9),GroupTransparency=1,
         BackgroundColor3=base,BorderSizePixel=0,Interactable=false,ZIndex=4})
     round(strip,8)
     stroke(strip,edge,.15)
