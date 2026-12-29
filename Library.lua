@@ -136,12 +136,33 @@ end
 local function icon(w,p,name,x,y,n,c)
     local id=w.Icons[name] or (name=="logo" and w.Logo)
     if type(name)=="string" and name:find("://",1,true) then id=name end
-    if not id and not w.image and not w.asset then
+    if not id and name~="crosshair" and not w.image and not w.asset then
         return new("ImageLabel",p,{BackgroundTransparency=1,Position=offset(x,y),Size=offset(n,n)})
     end
     local obj=new("ImageLabel",p,{BackgroundTransparency=1,Position=offset(x,y),Size=offset(n,n),
         ImageColor3=c or white,ScaleType=Enum.ScaleType.Fit})
     if id then obj.Image=id
+    elseif name=="crosshair" then
+        -- Keep the navigation row's normal ImageColor3 selection tween.
+        local ring=frame(obj,2,2,U(1,-4,1,-4),0,nil,n)
+        local outline=stroke(ring,obj.ImageColor3)
+        outline.Thickness=1.5
+        local ticks={}
+        local length=math.round(n*.28)
+        for _,side in ipairs({0,1}) do
+            local h=frame(obj,0,0,length,1.5,obj.ImageColor3,1)
+            h.AnchorPoint=V(side,.5)
+            h.Position=U(side,0,.5,0)
+            local v=frame(obj,0,0,1.5,length,obj.ImageColor3,1)
+            v.AnchorPoint=V(.5,side)
+            v.Position=U(.5,0,side,0)
+            table.insert(ticks,h)
+            table.insert(ticks,v)
+        end
+        obj:GetPropertyChangedSignal("ImageColor3"):Connect(function()
+            outline.Color=obj.ImageColor3
+            for _,tick in ipairs(ticks) do tick.BackgroundColor3=obj.ImageColor3 end
+        end)
     else
         if w.image then obj.ImageContent=w.image else obj.Image=w.asset end
         local j=cells[name] or cells.grid
