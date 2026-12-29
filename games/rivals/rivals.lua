@@ -1,3 +1,17 @@
+-- Check the current place before loading Aetheris or touching saved settings.
+if game.PlaceId <= 0 then return nil end
+
+local ok, info = pcall(function()
+    return game:GetService("MarketplaceService"):GetProductInfoAsync(game.PlaceId, Enum.InfoType.Asset)
+end)
+if not ok or type(info) ~= "table" or type(info.Name) ~= "string" then
+    warn("Aetheris Rivals: unable to verify the place name. Script stopped.")
+    return nil
+end
+if not string.find(string.lower(info.Name), "rivals", 1, true) then
+    return nil
+end
+
 local url = "https://raw.githubusercontent.com/zulquix/aetheris/refs/heads/main/Library.lua"
 
 local function supportsExample(source)
