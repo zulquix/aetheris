@@ -2187,19 +2187,17 @@ local function attachStrip(w,title)
     if w.strip then return end
     local strip=new("CanvasGroup",w.panel,{Name="SessionStrip",Size=offset(410,28),
         AnchorPoint=V(.5,1),Position=U(.5,0,0,-3),GroupTransparency=1,
-        BackgroundColor3=hex("0D0C12"),BorderSizePixel=0,Interactable=false,ZIndex=4})
+        BackgroundColor3=base,BorderSizePixel=0,Interactable=false,ZIndex=4})
     round(strip,8)
-    stroke(strip,hex("302D3E"),.36)
-    local violet=hex("AC96FF")
-    local brand=label(strip,title or "Aetheris",12,0,64,28,14,ink,"Bold")
-    gradient(brand,violet,white,0)
-    frame(strip,78,12,5,5,violet,3)
+    stroke(strip,edge,.15)
+    label(strip,title or "Aetheris",12,0,64,28,14,ink,"Bold")
+    frame(strip,78,12,5,5,dim,3)
     local username=label(strip,player.Name,90,0,146,28,13,ink,"SemiBold")
     local ping=label(strip,"— ms",0,0,58,28,13,dim,"Medium","Center")
     local fps=label(strip,"— FPS",0,0,64,28,13,ink,"SemiBold","Center")
     local players=label(strip,"",0,0,79,28,13,dim,"Medium","Center")
     local dividers={}
-    for i=1,3 do dividers[i]=frame(strip,0,9,1,10,hex("35333D")) end
+    for i=1,3 do dividers[i]=frame(strip,0,9,1,10,hex("333333")) end
     local function fit()
         local x=99+math.clamp(math.ceil(username.TextBounds.X/w.scale.Scale),32,146)
         for i,metric in ipairs({ping,fps,players}) do
@@ -2215,39 +2213,6 @@ local function attachStrip(w,title)
     w:SetWindowSize(w.requested.X,w.requested.Y)
     fit()
     w:syncStrip()
-end
-
--- Only a reported UNC summary counts. Missing data is distinct from zero.
-local function uncResult(input)
-    local s=tostring(input or ""):lower():match("^%s*(.-)%s*$")
-    if #s>512 then return nil end
-    local a,b=s:match("(%d+)%s+out%s+of%s+(%d+)")
-    if not a then a,b=s:match("^(%d+)%s*/%s*(%d+)$") end
-    if a then
-        a,b=tonumber(a),tonumber(b)
-        if b<1 or b>100000 or a>b then return nil end
-        return a/b,("%d / %d passed"):format(a,b)
-    end
-    local pct=s:match("^(%d+%.?%d*)%s*%%?$") or s:match("(%d+%.?%d*)%%%s+success rate")
-    local n=tonumber(pct)
-    if n and n>=0 and n<=100 then return n/100,"Reported score" end
-end
-
-local function addUNC(runtime,initial)
-    local meter=runtime:AddProgress({Id="UNCScore",Text="UNC support",Default=0})
-    local function update(value)
-        local ratio=uncResult(value)
-        meter:SetVisible(ratio~=nil)
-        if ratio then meter:SetValue(ratio) end
-    end
-    local report=runtime:AddInput("UNCReport",{
-        Text="UNC result",Save=false,Default=initial and tostring(initial) or "",
-        Placeholder="Paste a score or passed / total",Icon="chart",
-        Tooltip="Enter a UNC summary, percentage or passed / total. Clear to reset.",
-        Validate=function(value) return value=="" or uncResult(value)~=nil end,
-        Callback=update,
-    })
-    update(report.Value)
 end
 
 local function selectServer(rows,current,lowest,skip)
@@ -2393,12 +2358,16 @@ function Page:BuildHome(o)
     local name,version=runtimeName()
     runtime:AddReadout("ExecutorName",{Text="Executor",Default=name,Tooltip=name})
     runtime:AddReadout("ExecutorVersion",{Text="Version",Default=version,Tooltip=version})
+    local isVolt=name:lower():match("^%s*volt%s*$")~=nil
+    runtime:AddReadout("ExecutorSupport",{
+        Text="Support",Default=isVolt and "100% supported" or "Not sure",
+        Tooltip="Preset by executor name. No UNC test was run.",
+    })
     runtime:AddReadout("ClientInput",{Text="Input",Default=Input.KeyboardEnabled and "Keyboard"
         or (Input.TouchEnabled and "Touch" or "Gamepad")})
     runtime:AddReadout("PlaceId",{Text="Place ID",Default=tostring(game.PlaceId)})
     runtime:AddReadout("PlaceVersion",{Text="Place version",Default=tostring(game.PlaceVersion)})
 
-    addUNC(runtime,o.UNC)
     local servers=buildServers(self)
     return {Session=session,Performance=performance,Runtime=runtime,Servers=servers}
 end
