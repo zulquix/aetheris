@@ -171,5 +171,6 @@ Session:AddButton({
 
 Tabs.Profiles:BuildProfiles()
 Window:LoadAutoloadConfig()
+Window:Notify("RIVALS detected", "Aetheris is online. Welcome in.", 4)
 
 return Window
