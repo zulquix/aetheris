@@ -100,12 +100,6 @@ Overlays:AddToggle("Overlay", {
     Callback = function(enabled) Window:ShowKeybinds(enabled) end,
 })
 
-Overlays:AddToggle("Cursor", {
-    Text = "Dot cursor",
-    Default = true,
-    Callback = function(enabled) Window:SetCursor(enabled) end,
-})
-
 local Background = Tabs.Preferences:AddRightSection("Background", "moon")
 
 Background:AddToggle("Snow", {
