@@ -70,26 +70,18 @@ local activation = Aim:AddKeybind("AimKey", {
     Mode = "Hold", ShowInTray = true, TrayText = "Aim assist",
     Tooltip = "Click the key to rebind. Use the arrow for Hold, Toggle or Always.",
 })
-local aimType = Aim:AddDropdown("AimType", {
-    Text = "Aim type", Values = { "Tracking", "Lock" }, Default = "Tracking",
-    Tooltip = "Tracking follows the closest target to center. Lock keeps one visible target inside the FOV.",
-})
 local visibility = Aim:AddToggle("AimVisibility", {
     Text = "Visibility check", Default = true,
     Tooltip = "Only follow targets with a clear line of sight from the camera to the torso.",
 })
 local fov = Aim:AddSlider("AimFOV", {
     Text = "Aim FOV", Min = 1, Max = 50, Default = 18, Suffix = "%",
-    Tooltip = "Radius as a percentage of screen height. Both aim types use this limit.",
+    Tooltip = "Radius as a percentage of screen height. Lock releases outside the circle.",
 })
 local showFov = Aim:AddToggle("ShowAimFOV", { Text = "Show FOV circle", Default = true })
-local smooth = Aim:AddSlider("AimSmoothness", {
-    Text = "Smoothness", Min = 0, Max = 100, Default = 35,
+local smooth = Aim:AddSlider("LockSmoothness", {
+    Text = "Smoothness", Min = 0, Max = 10, Default = 2,
     Tooltip = "Zero snaps instantly. Higher values ease in more slowly.",
-})
-local scoped = Aim:AddSlider("ScopedSmoothness", {
-    Text = "Scoped smoothness", Min = 0, Max = 100, Default = 55,
-    Tooltip = "Used while the camera field of view is below 60 degrees.",
 })
 local shake = Aim:AddToggle("AimShake", {
     Text = "Camera shake", Default = false, Tooltip = "Adds subtle motion while following a target.",
@@ -244,7 +236,7 @@ end
 
 local function findTarget(camera)
     local radius = camera.ViewportSize.Y * radiusFraction()
-    if aimType.Value == "Lock" and locked and locked.Parent == players then
+    if locked and locked.Parent == players then
         local point = candidate(camera,locked,radius)
         if point then return point end
     end
@@ -254,7 +246,7 @@ local function findTarget(camera)
         local point,distance = candidate(camera,other,limit)
         if point then
             best,limit = point,distance
-            if aimType.Value == "Lock" then locked = other end
+            locked = other
         end
     end
     return best
@@ -262,7 +254,16 @@ end
 
 local function blend(amount,dt)
     if amount <= 0 then return 1 end
-    return 1-math.exp(-dt/(.45*(amount/100)^2))
+    return 1-math.exp(-dt/(.45*(amount/10)^2))
+end
+
+local function lockActive()
+    -- A zoom action can consume InputBegan before the menu sees the press.
+    if activation.Mode == "Hold" and activation.Value == Enum.UserInputType.MouseButton2 then
+        local held = input:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        if held ~= activation.Active then activation:activate(held) end
+    end
+    return activation.Active
 end
 
 local function updateAim(dt)
@@ -270,21 +271,21 @@ local function updateAim(dt)
     local character = me.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     if Window.dead or Window.blurred or (Window.visible and not Window.minimized)
-        or not assist.Value or not activation.Active or Window.listening or input:GetFocusedTextBox()
+        or not assist.Value or Window.listening or input:GetFocusedTextBox() or not lockActive()
         or not camera or not humanoid or humanoid.Health <= 0 or (camera.CameraSubject and camera.CameraSubject:IsA("Humanoid") and camera.CameraSubject ~= humanoid) then
         locked = nil
         return
     end
     if lastCharacter ~= character or lastCamera ~= camera then
-        lastCharacter,lastCamera,locked = character,camera,nil
+        if lastCharacter ~= character then locked = nil end
+        lastCharacter,lastCamera = character,camera
         ray.FilterDescendantsInstances = {character,camera}
     end
     local target = findTarget(camera)
     if not target then return end
     local current = camera.CFrame
     local goal = CFrame.lookAt(current.Position,target)
-    local amount = camera.FieldOfView < 60 and scoped.Value or smooth.Value
-    local result = current:Lerp(goal,blend(amount,dt))
+    local result = current:Lerp(goal,blend(smooth.Value,dt))
     if shake.Value then
         local t = os.clock()*9
         result = result*CFrame.Angles(.003*math.noise(t,0),.003*math.noise(0,t),0)
@@ -292,7 +293,8 @@ local function updateAim(dt)
     camera.CFrame = result
 end
 local step = "AetherisRivals_"..game:GetService("HttpService"):GenerateGUID(false)
-run:BindToRenderStep(step,Enum.RenderPriority.Camera.Value+1,updateAim)
+-- Apply the correction after the camera and scope controllers have updated.
+run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,updateAim)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     reticle:Destroy()
