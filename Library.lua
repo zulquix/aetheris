@@ -381,6 +381,7 @@ function Window:Notify(title,msg,seconds)
         end
     end
     self.activeToasts[o]=dismiss
+    f.MouseEnter:Connect(function() self:updateCursor() end)
     hit(f,dismiss)
     self:animate(line,{Size=offset(0,2)},duration,dismiss)
     return dismiss
@@ -983,17 +984,23 @@ function Window:ShowWatermark(visible)
     refresh()
 end
 
+-- Draw behind an opaque face so the halo never washes out the text.
+local function overlayGlow(holder,r)
+    for i,spread in ipairs({1,2,3,5,7,10,13}) do
+        local ring=frame(holder,-spread,-spread,U(1,spread*2,1,spread*2),0,white,r+spread)
+        ring.BackgroundTransparency=1-.085*(1-i/8)^1.4
+        ring.Interactable=false
+        ring.ZIndex=0
+    end
+end
+
 local function createWatermark(w,title,enabled)
     local badge=frame(w.host,0,0,182,34)
     badge.Name="SessionWatermark"
     badge.AnchorPoint=V(.5,0)
     badge.Position=U(.5,0,0,24)
     badge.ZIndex=2
-    for i,spread in ipairs({1,2,3,5,7,10,13}) do
-        local ring=frame(badge,-spread,-spread,U(1,spread*2,1,spread*2),0,white,17+spread)
-        ring.BackgroundTransparency=1-.085*(1-i/8)^1.4
-        ring.Interactable=false
-    end
+    overlayGlow(badge,17)
     local pill=frame(badge,0,0,U(1,0,1,0),0,white,17)
     pill.ZIndex=2
     gradient(pill,hex("111111"),hex("040404"))
@@ -1019,12 +1026,33 @@ local function createWatermark(w,title,enabled)
     end
     local open=hit(pill,function() w:Expand() end)
     open.Name="ExpandMenu"
+    local light=frame(pill,0,0,U(1,0,1,0),0,white,17)
+    light.BackgroundTransparency=1
+    light.Interactable=false
+    light.ZIndex=0
+    local pulse=Tweens:Create(light,TweenInfo.new(.82,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,true),
+        {BackgroundTransparency=.86})
+    w.badgePulse=pulse
+    local hovering=false
     local function hover(on)
+        if hovering==on or w.dead then return end
+        hovering=on
+        if on then
+            light.BackgroundTransparency=.96
+            pulse:Play()
+        else
+            pulse:Cancel()
+            light.BackgroundTransparency=1
+        end
         w:animate(expand,{BackgroundTransparency=on and .91 or 1},.14)
         w:animate(corners,{Size=on and offset(14,14) or offset(12,12)},.14)
-        w:animate(rim,{Color=on and hex("777777") or hex("404040")},.14)
+        w:animate(rim,{Color=on and hex("BBBBBB") or hex("404040")},.14)
     end
-    open.MouseEnter:Connect(function() hover(true) end)
+    open.MouseEnter:Connect(function() hover(true) w:updateCursor() end)
+    w:watch(Input.WindowFocusReleased,function() hover(false) end)
+    w.gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+        if not w.gui.Enabled then hover(false) end
+    end)
     open.MouseLeave:Connect(function() hover(false) end)
     badge:GetPropertyChangedSignal("Visible"):Connect(function()
         if not badge.Visible then hover(false) end
@@ -1081,16 +1109,27 @@ local function createFooter(w,main,o)
 end
 
 local function createKeyTray(w,enabled)
-    w.keys=frame(w.host,0,0,194,38,base,radius.popup)
+    w.keys=frame(w.host,0,0,194,38)
     w.keys.Name="KeybindTray"
     w.keys.AnchorPoint=V(0,.5)
     w.keys.Position=U(0,14,.5,0)
     w.keys.ZIndex=2
-    stroke(w.keys,edge,.3)
-    icon(w,w.keys,"keyboard",10,9,15,ink)
-    label(w.keys,"Keybinds",32,0,150,32,14,ink,"SemiBold")
-    w.keyList=scroll(w.keys,5,33,U(1,-8,1,-37))
-    w.emptyKeys=label(w.keys,"No binds active",12,32,170,26,13,muted)
+    w.keys.MouseEnter:Connect(function() w:updateCursor() end)
+    overlayGlow(w.keys,radius.popup)
+    local faceplate=frame(w.keys,0,0,U(1,0,1,0),0,base,radius.popup)
+    stroke(faceplate,hex("343434"),.15)
+    -- A small outlined keyboard with staggered keys and a space bar.
+    local keyboard=frame(faceplate,12,10,18,12,nil,3)
+    stroke(keyboard,ink,.1)
+    for row=0,1 do
+        for col=0,4-row do
+            frame(keyboard,2+row*1.5+col*3,2+row*3,2,2,ink,1)
+        end
+    end
+    frame(keyboard,4,8,10,2,ink,1)
+    label(faceplate,"Keybinds",38,0,144,32,14,ink,"SemiBold")
+    w.keyList=scroll(faceplate,5,33,U(1,-8,1,-37))
+    w.emptyKeys=label(faceplate,"No binds active",12,32,170,26,13,muted)
     w.showKeys=enabled
     w:layoutKeys()
 end
@@ -1876,6 +1915,7 @@ function Window:Unload(alreadyDestroying)
     if self.dead then return end
     self.dead=true
     if self.hopTimer then task.cancel(self.hopTimer) self.hopTimer=nil end
+    if self.badgePulse then self.badgePulse:Cancel() self.badgePulse:Destroy() end
     table.clear(self.activeToasts)
     self:stopSnow()
     if self.badgeTimer then task.cancel(self.badgeTimer) self.badgeTimer=nil end
@@ -1961,17 +2001,29 @@ function Window:releaseCursor()
         Input.MouseIconEnabled=previousIcon
     end
 end
+local function overUI(w,point)
+    if w.visible and (w.drag or (w.shade.Active and inside(w.host,point))
+        or inside(w.panel,point) or (w.popupPanel and inside(w.popupPanel,point))
+        or (w.results.Visible and inside(w.results,point))
+        or (w.strip and w.strip.Visible and inside(w.stripFace,point))) then return true end
+    if w.badge.Visible and inside(w.badge,point) then return true end
+    if w.keys.Visible and inside(w.keys,point) then return true end
+    if w.tooltip.Visible and inside(w.tooltip,point) then return true end
+    for slot in pairs(w.activeToasts) do
+        local toast=slot:FindFirstChildOfClass("Frame")
+        if toast and toast.Visible and inside(toast,point) then return true end
+    end
+    return false
+end
 function Window:updateCursor()
-    if self.dead or not self.dot or not self.visible or not self.gui.Enabled or not Input.MouseEnabled or self.blurred then
+    if self.dead or not self.dot or not self.gui.Enabled or not Input.MouseEnabled or self.blurred then
         self:releaseCursor()
         return
     end
     local point=Input:GetMouseLocation()-game:GetService("GuiService"):GetGuiInset()
-    local over=(self.shade.Active and inside(self.host,point)) or inside(self.panel,point) or (self.popupPanel and inside(self.popupPanel,point))
-        or (self.results.Visible and inside(self.results,point)) or self.drag
-    if not over then self:releaseCursor() return end
+    if not overUI(self,point) then self:releaseCursor() return end
     if cursorOwner~=self then
-        if cursorOwner and cursorOwner.gui.DisplayOrder>self.gui.DisplayOrder and inside(cursorOwner.panel,point) then return end
+        if cursorOwner and cursorOwner.gui.DisplayOrder>self.gui.DisplayOrder and overUI(cursorOwner,point) then return end
         if cursorOwner then cursorOwner:releaseCursor() end
         previousIcon=Input.MouseIconEnabled
         cursorOwner=self
@@ -2328,11 +2380,14 @@ end
 -- Keep the readout aligned with the panel at every display scale.
 local function attachStrip(w,title)
     if w.strip then return end
-    local strip=new("CanvasGroup",w.panel,{Name="SessionStrip",Size=offset(410,28),
-        AnchorPoint=V(.5,1),Position=U(.5,0,0,-9),GroupTransparency=1,
-        BackgroundColor3=base,BorderSizePixel=0,Interactable=false,ZIndex=4})
-    round(strip,8)
-    stroke(strip,edge,.15)
+    -- CanvasGroup clips children. Reserve space for the glow on every side.
+    local group=new("CanvasGroup",w.panel,{Name="SessionStrip",Size=offset(438,56),
+        AnchorPoint=V(.5,.75),Position=U(.5,0,0,-9),GroupTransparency=1,
+        BackgroundTransparency=1,BorderSizePixel=0,Interactable=false,ZIndex=4})
+    local holder=frame(group,14,14,U(1,-28,1,-28),0)
+    overlayGlow(holder,8)
+    local strip=frame(holder,0,0,U(1,0,1,0),0,base,8)
+    stroke(strip,hex("343434"),.15)
     label(strip,title or "Aetheris",12,0,64,28,14,ink,"Bold")
     frame(strip,78,12,5,5,dim,3)
     local username=label(strip,player.Name,90,0,146,28,13,ink,"SemiBold")
@@ -2348,11 +2403,11 @@ local function attachStrip(w,title)
             metric.Position=offset(x+1,0)
             x=x+metric.Size.X.Offset+1
         end
-        strip.Size=offset(x+5,28)
+        group.Size=offset(x+5+28,56)
     end
     username:GetPropertyChangedSignal("TextBounds"):Connect(fit)
     w.scale:GetPropertyChangedSignal("Scale"):Connect(fit)
-    w.strip,w.stripStats=strip,{Ping=ping,FPS=fps,Players=players}
+    w.strip,w.stripFace,w.stripStats=group,strip,{Ping=ping,FPS=fps,Players=players}
     w:SetWindowSize(w.requested.X,w.requested.Y)
     fit()
     w:syncStrip()
