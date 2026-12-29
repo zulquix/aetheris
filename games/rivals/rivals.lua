@@ -72,12 +72,17 @@ local activation = Aim:AddKeybind("AimKey", {
 })
 local aimType = Aim:AddDropdown("AimType", {
     Text = "Aim type", Values = { "Tracking", "Lock" }, Default = "Tracking",
-    Tooltip = "Tracking follows the closest target to center. Lock keeps one visible target.",
+    Tooltip = "Tracking follows the closest target to center. Lock keeps one visible target inside the FOV.",
 })
 local visibility = Aim:AddToggle("AimVisibility", {
     Text = "Visibility check", Default = true,
     Tooltip = "Only follow targets with a clear line of sight from the camera to the torso.",
 })
+local fov = Aim:AddSlider("AimFOV", {
+    Text = "Aim FOV", Min = 1, Max = 50, Default = 18, Suffix = "%",
+    Tooltip = "Radius as a percentage of screen height. Both aim types use this limit.",
+})
+local showFov = Aim:AddToggle("ShowAimFOV", { Text = "Show FOV circle", Default = true })
 local smooth = Aim:AddSlider("AimSmoothness", {
     Text = "Smoothness", Min = 0, Max = 100, Default = 35,
     Tooltip = "Zero snaps instantly. Higher values ease in more slowly.",
@@ -107,6 +112,35 @@ reticle.ScreenInsets = Enum.ScreenInsets.None
 reticle.DisplayOrder = Window.gui.DisplayOrder - 1
 reticle.Parent = Window.gui.Parent
 reticle.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+-- Scale both axes from screen height so the circle stays round on wide screens.
+local function radiusFraction()
+    return fov.Value / 100
+end
+local circle = Instance.new("Frame")
+circle.Name = "AimFOV"
+circle.BackgroundTransparency = 1
+circle.AnchorPoint = Vector2.new(.5,.5)
+circle.Position = UDim2.fromScale(.5,.5)
+circle.SizeConstraint = Enum.SizeConstraint.RelativeYY
+circle.Parent = reticle
+local curve = Instance.new("UICorner")
+curve.CornerRadius = UDim.new(.5,0)
+curve.Parent = circle
+local rim = Instance.new("UIStroke")
+rim.Thickness = 1
+rim.Transparency = .45
+rim.Parent = circle
+local function drawFov()
+    if Window.dead then return end
+    local diameter = 2 * radiusFraction()
+    circle.Size = UDim2.fromScale(diameter,diameter)
+    circle.Visible = assist.Value and showFov.Value
+    rim.Color = color.Value
+end
+for _,control in ipairs({assist,fov,showFov}) do
+    control:OnChanged(drawFov)
+end
+
 local center = Instance.new("CanvasGroup")
 center.BackgroundTransparency = 1
 center.AnchorPoint = Vector2.new(.5,.5)
@@ -116,10 +150,11 @@ center.Parent = reticle
 
 local function drawCrosshair()
     if Window.dead then return end
+    drawFov()
     center:ClearAllChildren()
     local alpha = opacity.Value / 100 * (color.Alpha or 1)
-    reticle.Enabled = show.Value and alpha > 0
-    if not reticle.Enabled then return end
+    center.Visible = show.Value and alpha > 0
+    if not center.Visible then return end
     center.GroupTransparency = 1-alpha
     local d = size.Value
     local thickness = math.max(1, math.round(d / 9))
@@ -208,12 +243,13 @@ local function candidate(camera, other, limit)
 end
 
 local function findTarget(camera)
+    local radius = camera.ViewportSize.Y * radiusFraction()
     if aimType.Value == "Lock" and locked and locked.Parent == players then
-        local point = candidate(camera,locked,math.huge)
+        local point = candidate(camera,locked,radius)
         if point then return point end
     end
     locked = nil
-    local best, limit = nil, camera.ViewportSize.Y*.18
+    local best, limit = nil, radius
     for _,other in ipairs(players:GetPlayers()) do
         local point,distance = candidate(camera,other,limit)
         if point then
