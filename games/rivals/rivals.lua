@@ -58,13 +58,14 @@ local Window = Library:CreateWindow({
 
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
+    Combat = Window:AddTab("Combat", "zap", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
 
 Tabs.Home:BuildHome()
 
--- Add Rivals tabs and controls here before profiles load.
+local Aim = Tabs.Combat:AddLeftSection("Aim", "target")
 
 local Menu = Tabs.Preferences:AddLeftSection("Menu", "layout-grid")
 
