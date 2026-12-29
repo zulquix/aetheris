@@ -12,7 +12,7 @@ for _, t in {Window, Page, Section, Control} do t.__index = t end
 local U, V, offset = UDim2.new, Vector2.new, UDim2.fromOffset
 local hex, white, black = Color3.fromHex, Color3.new(1,1,1), Color3.new()
 local ink, dim, muted, edge = hex("F1F1F1"), hex("C5C5C5"), hex("919191"), hex("222222")
-local base, side, field = hex("0A0A0A"),hex("101010"),hex("191919")
+local base, side, field = hex("030303"),hex("090909"),hex("141414")
 local radius = {window=10, panel=10, popup=7, control=5}
 local font = "rbxasset://fonts/families/BuilderSans.json"
 local function face(weight) return Font.new(font,Enum.FontWeight[weight or "Medium"]) end
@@ -207,14 +207,16 @@ end
 function Window:action(p,txt,style,ico,fn)
     local primary=style=="Primary"
     local danger=style=="Destructive"
-    local normal=primary and hex("242424") or field
-    local bg=frame(p,0,0,U(1,0,1,0),0,normal,6)
+    local contrast=style=="Confirm"
+    local normal=contrast and ink or primary and hex("202020") or field
+    local corner=(contrast or style=="Cancel") and 8 or 6
+    local bg=frame(p,0,0,U(1,0,1,0),0,normal,corner)
     local border=stroke(bg,white,.975)
-    local over=frame(bg,0,0,U(1,0,1,0),0,white,6)
+    local over=frame(bg,0,0,U(1,0,1,0),0,white,corner)
     over.BackgroundTransparency=1
     gradient(over,white,hex("555555"),90)
     if danger and not ico then ico="trash" end
-    local color=danger and hex("F2BCBC") or ink
+    local color=contrast and base or danger and hex("F2BCBC") or ink
     local caption=label(bg,txt,0,0,U(1,ico and -36 or -12,1,0),0,14,color,"SemiBold","Center")
     caption.AnchorPoint=V(.5,.5)
     caption.Position=U(.5,ico and 10 or 0,.5,0)
@@ -238,7 +240,7 @@ function Window:action(p,txt,style,ico,fn)
     b.MouseEnter:Connect(function() hover(true) end)
     b.MouseLeave:Connect(function() hover(false) end)
     b.InputBegan:Connect(function(i)
-        if press(i) then self:animate(bg,{Position=offset(2,1),Size=U(1,-4,1,-2),BackgroundColor3=hex("303030")},.075) end
+        if press(i) then self:animate(bg,{Position=offset(2,1),Size=U(1,-4,1,-2),BackgroundColor3=contrast and dim or hex("282828")},.075) end
     end)
     b.InputEnded:Connect(function(i)
         if press(i) then self:animate(bg,{Position=offset(0,0),Size=U(1,0,1,0),BackgroundColor3=normal},.17) end
@@ -265,6 +267,7 @@ function Window:close()
             old.Active=false
             pane.Active=false
             old.ZIndex=49
+            if old.BackgroundTransparency<1 then self:animate(old,{BackgroundTransparency=1},.1) end
             self:animate(pane,{Size=offset(pane.Size.X.Offset,0)},.1,function() old:Destroy() end)
         else old:Destroy() end
     end
@@ -277,7 +280,10 @@ function Window:open(anchor,width,height,modal)
     shield.InputBegan:Connect(function(i) if press(i) and not modal and shield:FindFirstChild("Frame") and not inside(shield.Frame,i.Position) then self:close() end end)
     shield.ZIndex=50
     self.popup=shield
-    if modal then shield.BackgroundColor3=black shield.BackgroundTransparency=.5 end
+    if modal then
+        shield.BackgroundColor3=black
+        self:animate(shield,{BackgroundTransparency=.40},.15)
+    end
     local sz=self.host.AbsoluteSize
     local scale=math.max(.1,math.min(1,(sz.X-14)/width,(sz.Y-14)/height))
     local x,y=(sz.X-width*scale)/2,(sz.Y-height*scale)/2
@@ -287,16 +293,45 @@ function Window:open(anchor,width,height,modal)
         y=a.Y+anchor.AbsoluteSize.Y+6
         if y+height*scale>sz.Y-5 then y=a.Y-height*scale-6 end
     end
-    local pop=frame(shield,math.clamp(x,5,math.max(5,sz.X-width*scale-5)),math.clamp(y,5,math.max(5,sz.Y-height*scale-5)),width,0,hex("141414"),radius.popup)
+    local pop=frame(shield,math.clamp(x,5,math.max(5,sz.X-width*scale-5)),math.clamp(y,5,math.max(5,sz.Y-height*scale-5)),width,0,hex("0E0E0E"),modal and 13 or radius.popup)
     pop.Active=true
     pop.ClipsDescendants=true
     self.popupPanel=pop
-    stroke(pop,hex("242424"))
-    new("UIScale",pop,{Scale=scale})
-    self:animate(pop,{Size=offset(width,height)},.16)
+    stroke(pop,modal and hex("303030") or edge)
+    local zoom=new("UIScale",pop,{Scale=scale})
+    if modal then
+        pop.AnchorPoint=V(.5,.5)
+        pop.Position=U(.5,0,.5,0)
+        pop.Size=offset(width,height)
+        zoom.Scale=scale*.94
+        self:animate(zoom,{Scale=scale},.18)
+        shield.Activated:Connect(function(input)
+            if self.popupPanel==pop and input and press(input) and not inside(pop,input.Position) then self:close() end
+        end)
+    else
+        self:animate(pop,{Size=offset(width,height)},.16)
+    end
     return pop
 end
 function Window:Confirm(title,msg,fn,style,anchor,accept)
+    if accept=="Unload" then
+        local f=self:open(nil,272,116,true)
+        local mark=frame(f,15,17,36,36,field,10)
+        stroke(mark,white,.92)
+        icon(self,mark,"logo",3,3,30)
+        label(f,title.."?",63,14,196,22,16,ink,"Bold")
+        label(f,"Run the script again to reopen it.",63,36,196,19,13,dim)
+        frame(f,15,64,242,1,edge)
+        self:action(frame(f,14,75,118,29),"Cancel","Cancel",nil,function()
+            if self.popupPanel==f then self:close() end
+        end)
+        self:action(frame(f,140,75,118,29),accept,"Confirm",nil,function()
+            if self.popupPanel~=f then return end
+            self:close()
+            invoke(fn)
+        end)
+        return
+    end
     local detail=msg and msg~="" and msg~="Continue?"
     local width,height=detail and 252 or 214,detail and 111 or 78
     local f=self:open(anchor,width,height,false)
@@ -892,24 +927,57 @@ function Window:ShowWatermark(visible)
 end
 
 local function createWatermark(w,title,enabled)
-    local badge=frame(w.host,0,0,148,32,white,16)
+    local badge=frame(w.host,0,0,182,34)
     badge.Name="SessionWatermark"
     badge.AnchorPoint=V(.5,0)
-    badge.Position=U(.5,0,0,10)
-    badge.Interactable=false
+    badge.Position=U(.5,0,0,24)
     badge.ZIndex=2
-    gradient(badge,hex("141414"),hex("080808"))
-    stroke(badge,hex("343434"),.42)
-    icon(w,badge,"logo",9,4,24)
-    local name=label(badge,title,39,0,138,32,14,white,"Bold")
-    local dot=frame(badge,100,14,4,4,dim,2)
-    local clock=label(badge,"",112,0,128,32,13,dim,"Medium")
+    for i,spread in ipairs({1,2,3,5,7,10,13}) do
+        local ring=frame(badge,-spread,-spread,U(1,spread*2,1,spread*2),0,white,17+spread)
+        ring.BackgroundTransparency=1-.085*(1-i/8)^1.4
+        ring.Interactable=false
+    end
+    local pill=frame(badge,0,0,U(1,0,1,0),0,white,17)
+    pill.ZIndex=2
+    gradient(pill,hex("111111"),hex("040404"))
+    local rim=stroke(pill,hex("404040"),.2)
+    icon(w,pill,"logo",9,5,24)
+    local name=label(pill,title,39,0,138,34,14,white,"Bold")
+    local dot=frame(pill,100,15,4,4,dim,2)
+    local clock=label(pill,"",112,0,128,34,13,dim,"Medium")
+    right(frame(pill,0,0,1,14,hex("303030")),36,10)
+    local expand=right(frame(pill,0,0,26,26,white,13),6,4)
+    expand.BackgroundTransparency=1
+    local corners=frame(expand,0,0,12,12)
+    corners.AnchorPoint=V(.5,.5)
+    corners.Position=U(.5,0,.5,0)
+    for _,x in ipairs({0,1}) do
+        for _,y in ipairs({0,1}) do
+            for _,size in ipairs({V(5,1.5),V(1.5,5)}) do
+                local line=frame(corners,0,0,size.X,size.Y,ink,1)
+                line.AnchorPoint=V(x,y)
+                line.Position=U(x,0,y,0)
+            end
+        end
+    end
+    local open=hit(pill,function() w:Expand() end)
+    open.Name="ExpandMenu"
+    local function hover(on)
+        w:animate(expand,{BackgroundTransparency=on and .91 or 1},.14)
+        w:animate(corners,{Size=on and offset(14,14) or offset(12,12)},.14)
+        w:animate(rim,{Color=on and hex("777777") or hex("404040")},.14)
+    end
+    open.MouseEnter:Connect(function() hover(true) end)
+    open.MouseLeave:Connect(function() hover(false) end)
+    badge:GetPropertyChangedSignal("Visible"):Connect(function()
+        if not badge.Visible then hover(false) end
+    end)
     local function fit()
         local width=math.clamp(math.ceil(name.TextBounds.X),1,138)
         local tw=math.max(30,math.ceil(clock.TextBounds.X))
         dot.Position=offset(39+width+9,14)
         clock.Position=offset(39+width+21,0)
-        badge.Size=offset(39+width+21+tw+13,32)
+        badge.Size=offset(39+width+21+tw+48,34)
     end
     name:GetPropertyChangedSignal("TextBounds"):Connect(fit)
     clock:GetPropertyChangedSignal("TextBounds"):Connect(fit)
@@ -919,7 +987,7 @@ local function createWatermark(w,title,enabled)
 end
 
 local function createFooter(w,main,o)
-    local footer=frame(main,0,0,0,27,hex("0D0D0D"))
+    local footer=frame(main,0,0,0,27,hex("070707"))
     w.footer=footer
     footer.Name="Footer"
     frame(footer,0,0,U(1,0,0,1),0,hex("1C1C1C"))
@@ -1207,7 +1275,7 @@ function Page:section(title,ico,column,options)
     root.Name=title
     local f=frame(root,0,0,U(1,0,1,0),0,white,radius.panel)
     f.ClipsDescendants=true
-    gradient(f,hex("111111"),hex("101010"))
+    gradient(f,hex("0D0D0D"),hex("0A0A0A"))
     local line=stroke(f,hex("161616"),.76)
     local plain=o.PlainIcon or #self.sections==0
     local tile=frame(f,12,(head-23)/2,23,23,not plain and white or nil,radius.control)
@@ -1478,18 +1546,25 @@ function Window:Locate(c)
     self:animate(s.line,{Color=hex("161616")},.8)
 end
 local function attachSearch(w,bar)
-    local search,area=inputField(bar,"search...",0,0,U(.27,0,0,28),0,w,30)
-    new("UISizeConstraint",area,{MinSize=V(80,28),MaxSize=V(114,28)})
-    search.TextSize=13
-    right(area,73,10)
-    area.BackgroundColor3=hex("111111")
-    icon(w,area,"search",10,7,14,muted)
+    local area=right(frame(bar,0,0,216,30,hex("0E0E0E"),15),46,10)
+    area.Name="Search"
+    local border=stroke(area,edge,.22)
+    local glass=icon(w,area,"search",12,8,14,muted)
+    local search=box(area,"Search...",34,0,U(1,-48,1,0),0)
+    local function highlight(on)
+        w:animate(border,{Color=on and hex("525252") or edge,Transparency=on and 0 or .22},.16)
+        w:animate(glass,{ImageColor3=on and ink or muted},.14)
+        w:animate(area,{BackgroundColor3=on and field or hex("0E0E0E")},.16)
+    end
+    search.Focused:Connect(function() highlight(true) end)
+    search.FocusLost:Connect(function() highlight(false) end)
+    hit(frame(area,0,0,34,30),function() search:CaptureFocus() end)
     local results=scroll(w.host,0,0,offset(252,225))
-    results.BackgroundColor3=hex("141414")
+    results.BackgroundColor3=hex("0E0E0E")
     results.BackgroundTransparency=0
     results.ZIndex=40
     results.Visible=false
-    round(results,radius.popup)
+    round(results,11)
     stroke(results)
     local pool,found={},{}
     local function refresh()
@@ -1546,7 +1621,9 @@ function Window:layoutTitle()
     self.sep.Position=offset(sep,18)
     local start=compact and 10 or sep+16
     self.title.Position=offset(start,0)
-    self.title.Size=U(.73,-start-80,1,0)
+    local searchWidth=math.clamp(math.round((self.width-self.sidebar)*.37),140,252)
+    self.searchArea.Size=offset(searchWidth,30)
+    self.title.Size=U(1,-start-searchWidth-59,1,0)
 end
 function Window:SetWindowSize(width,height)
     if self.popup then self:close() end
@@ -1709,7 +1786,14 @@ function Window:SetVisible(v)
     self:animate(self.surface,{GroupTransparency=v and 0 or 1},.18,function() self.panel.Visible=self.visible end)
     self:animate(self.zoom,{Scale=v and 1 or .95},v and .27 or .18)
 end
-function Window:Toggle() self:SetVisible(not self.visible) end
+function Window:Expand()
+    if self.dead then return end
+    if self.minimized then self:Minimize(false) end
+    if not self.visible then self:SetVisible(true) end
+end
+function Window:Toggle()
+    if self.visible and not self.minimized then self:SetVisible(false) else self:Expand() end
+end
 function Window:SetToggleKey(key) self.key=key self:layoutKeys() end
 function Window:Minimize(v)
     self:close()
@@ -2009,17 +2093,16 @@ function Library:CreateWindow(o)
     w.crumb:GetPropertyChangedSignal("TextBounds"):Connect(function() w:layoutTitle() end)
     w.content=new("CanvasGroup",main,{BackgroundTransparency=1,Size=U(1,-194,1,-69),Position=offset(190,61)})
     if o.Footer~=false then createFooter(w,main,o) end
-    local function tool(name,x,fn)
-        local holder=right(frame(w.bar,0,0,28,28,white,radius.control),x,10)
+    do
+        local holder=right(frame(w.bar,0,0,28,28,white,14),10,11)
+        holder.Name="Close"
         holder.BackgroundTransparency=1
-        local glyph=icon(w,holder,name,6,6,16,dim)
-        local button=hit(holder,fn)
+        local glyph=icon(w,holder,"close",6,6,16,dim)
+        local button=hit(holder,function() w:SetVisible(false) end)
         w:hover(button,holder,1,.91)
-        button.MouseEnter:Connect(function() w:animate(glyph,{Rotation=name=="close" and 90 or 0,ImageColor3=white},.21) end)
+        button.MouseEnter:Connect(function() w:animate(glyph,{Rotation=90,ImageColor3=white},.21) end)
         button.MouseLeave:Connect(function() w:animate(glyph,{Rotation=0,ImageColor3=dim},.18) end)
     end
-    tool("minus",43,function() w:Minimize() end)
-    tool("close",11,function() w:SetVisible(false) end)
     attachSearch(w,w.bar)
     w.tooltip=label(w.host,"",0,0,222,46,13,ink,"Medium","Center")
     w.tooltip.TextWrapped=true
@@ -2307,7 +2390,7 @@ function Page:BuildHome(o)
     local session=self:AddLeftSection("Session","user")
     session:AddBanner({
         Text=o.Title or "AETHERIS", Subtitle="@"..player.Name, Height=80,
-        From=o.From or hex("080C17"), To=o.To or hex("254895"),
+        From=o.From or hex("050505"), To=o.To or hex("2B2B2B"),
     })
     local elapsed=session:AddReadout("SessionAge",{Text="Uptime",Default="00:00:00"})
     session:AddReadout("ServerKind",{Text="Server",Default=RunService:IsStudio() and "Studio"
