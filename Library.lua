@@ -316,7 +316,15 @@ function Window:Confirm(title,msg,fn,style,anchor,accept)
         invoke(fn)
     end)
 end
+local function noop() end
+function Window:SetNotifications(enabled)
+    self.notifications=enabled==true
+    if not self.notifications then
+        for _,dismiss in table.clone(self.activeToasts) do dismiss() end
+    end
+end
 function Window:Notify(title,msg,seconds)
+    if self.dead or not self.notifications then return noop end
     local o=frame(self.toasts,0,0,276,66)
     local f=frame(o,290,0,276,66,hex("141414"),radius.popup)
     stroke(f)
@@ -328,10 +336,15 @@ function Window:Notify(title,msg,seconds)
     self:animate(f,{Position=offset(0,0)},.22)
     local duration=math.max(.3,seconds or 3)
     local function dismiss()
+        if not self.activeToasts[o] then return end
+        self.activeToasts[o]=nil
+        local timer=self.motion[line]
+        if timer then self.motion[line]=nil timer:Cancel() end
         if not self.dead and o.Parent then
             self:animate(f,{Position=offset(290,0)},.16,function() o:Destroy() end)
         end
     end
+    self.activeToasts[o]=dismiss
     hit(f,dismiss)
     self:animate(line,{Size=offset(0,2)},duration,dismiss)
     return dismiss
@@ -1010,6 +1023,17 @@ function Section:AddKeybind(id,o,owner)
     return c
 end
 
+function Section:AddReadout(id,o)
+    local c=control(self,id,o,"readout",24)
+    local split=math.clamp(o.Split or .43,.25,.7)
+    label(c.node,o.Text or id,0,0,U(split,-3,1,0),0,14,muted)
+    local value=label(c.node,"",0,0,U(1-split,-3,1,0),0,14,ink,"SemiBold","Right")
+    value.Position=U(split,3,0,0)
+    function c:render()
+        value.Text=tostring(self.Value or "—")
+    end
+    return c:SetValue(o.Default,nil,true)
+end
 function Section:AddLabel(str)
     local o=type(str)=="table" and str or {Text=str}
     local c=control(self,o.Id,o,"label",25)
@@ -1546,6 +1570,11 @@ function Window:SetWindowSize(width,height)
     if self.current then self.current:layout() end
     self:move()
 end
+function Window:SetSizePreset(name)
+    local sizes={Compact={724,468}, Default={760,560}, Large={900,600}}
+    local size=assert(sizes[name],"Unknown menu size: "..tostring(name))
+    self:SetWindowSize(size[1],size[2])
+end
 function Window:move()
     self.panel.Position=U(.5,0,.5,0)
 end
@@ -1689,6 +1718,7 @@ function Window:ShowKeybinds(v) self.showKeys=v self:layoutKeys() end
 function Window:Unload(alreadyDestroying)
     if self.dead then return end
     self.dead=true
+    table.clear(self.activeToasts)
     self:stopSnow()
     if self.badgeTimer then task.cancel(self.badgeTimer) self.badgeTimer=nil end
     if self.dateTimer then task.cancel(self.dateTimer) self.dateTimer=nil end
@@ -1897,6 +1927,7 @@ function Library:CreateWindow(o)
     o=o or {}
     order+=1
     local w=setmetatable({startedAt=os.clock(),Icons=o.Icons or {},Logo=o.Logo~="" and o.Logo or nil,uid=0,key=o.ToggleKey or Enum.KeyCode.RightShift,
+        notifications=o.Notifications~=false,activeToasts={},
         tabs={},categories={},categoryMap={},Options={},Flags={},ConfigIgnore={},binds={},styles={},motion={},events={},
         ConfigFolder=o.ConfigFolder or (isfolder and isfolder("Axiom/configs") and "Axiom/configs" or "Aetheris/configs"),Storage=o.Storage},Window)
     w:SetAccent(o.Accent or o.Theme or "Aetheris")
@@ -2033,6 +2064,10 @@ end
 local function applyColor(c,v) c:SetValue(Color3.new(v[1],v[2],v[3]),v[4]) end
 function Window:ApplyConfig(data)
     if type(data)~="table" then return false,"Invalid profile" end
+    if data.Enabled and not data.Notifications and not self.Options.Enabled and self.Options.Notifications then
+        data=table.clone(data)
+        data.Notifications=data.Enabled
+    end
     local ok,err=pcall(function()
         for id,item in data do
             local c=self.Options[id]
@@ -2055,11 +2090,16 @@ local memory={}
 local function validName(name)
     return type(name)=="string" and #name<=60 and name:match("^[%w_%-][%w_ %-]*$")~=nil
 end
+function Window:StorageMode()
+    if self.Storage then return "Custom" end
+    if writefile and readfile and makefolder and isfolder and listfiles and delfile then return "Local" end
+    return "Session only"
+end
 function Window:storage(method,name,contents)
     if self.Storage then return self.Storage[method](name,contents) end
     local folder=self.ConfigFolder
     local path=folder.."/"..name
-    if not (writefile and readfile and makefolder and isfolder and listfiles and delfile) then
+    if self:StorageMode()=="Session only" then
         memory[folder]=memory[folder] or {}
         local m=memory[folder]
         if method=="list" then local out={} for k in m do table.insert(out,k) end return out end
@@ -2079,8 +2119,9 @@ function Window:storage(method,name,contents)
 end
 function Window:ListConfigs()
     local ok,files=pcall(self.storage,self,"list","")
+    self.storageReadable=ok and type(files)=="table"
     local names={}
-    if ok then
+    if self.storageReadable then
         for _,path in files do
             local name=path:match("([^/\\]+)%.json$")
             if validName(name) then table.insert(names,name) end
@@ -2110,6 +2151,152 @@ end
 function Window:GetAutoloadConfig()
     local ok,v=pcall(self.storage,self,"read","autoload.txt")
     return ok and validName(v) and v or nil
+end
+
+-- Optional panels for the Home page. All readouts are local to this window.
+local function runtimeName()
+    if RunService:IsStudio() then return "Roblox Studio", "Studio" end
+    if type(identifyexecutor)=="function" then
+        local ok,name,version=pcall(identifyexecutor)
+        if ok and type(name)=="string" and name:find("%S") then
+            local v=type(version)=="string" or type(version)=="number"
+            return name,v and tostring(version) or "Not reported"
+        end
+    end
+    return "Not reported","Not reported"
+end
+
+function Page:BuildHome(o)
+    o=o or {}
+    local w=self.w
+    local session=self:AddLeftSection("Session","user")
+    session:AddBanner({
+        Text=o.Title or "AETHERIS", Subtitle="@"..player.Name, Height=80,
+        From=o.From or hex("080C17"), To=o.To or hex("254895"),
+    })
+    local elapsed=session:AddReadout("SessionAge",{Text="Uptime",Default="00:00:00"})
+    session:AddReadout("ServerKind",{Text="Server",Default=RunService:IsStudio() and "Studio"
+        or (game.PrivateServerId~="" and "Private" or "Public")})
+    local population=session:AddReadout("Population",{Text="Players"})
+    local capacity=session:AddProgress({Text="Server capacity"})
+    local function refreshPlayers()
+        if w.dead then return end
+        local count,limit=#Players:GetPlayers(),math.max(1,Players.MaxPlayers)
+        population:SetValue(("%d / %d"):format(count,limit))
+        capacity:SetValue(count/limit)
+    end
+    w:watch(Players.PlayerAdded,refreshPlayers)
+    w:watch(Players.PlayerRemoving,function() task.defer(refreshPlayers) end)
+    refreshPlayers()
+
+    local performance=self:AddLeftSection("Performance","activity")
+    local fps=performance:AddReadout("FrameRate",{Text="Frame rate"})
+    local ping=performance:AddReadout("NetworkPing",{Text="Ping"})
+    local resolution=performance:AddReadout("Resolution",{Text="Viewport"})
+    local frames,period=0,0
+    local function refresh()
+        local age=math.floor(os.clock()-w.startedAt)
+        elapsed:SetValue(("%02d:%02d:%02d"):format(math.floor(age/3600),math.floor(age/60)%60,age%60))
+        if period>0 then fps:SetValue(("%d FPS"):format(math.round(frames/period))) end
+        local ok,latency=pcall(function() return player:GetNetworkPing() end)
+        ping:SetValue(ok and type(latency)=="number" and ("%d ms"):format(math.round(latency*1000)) or "Unavailable")
+        local size=w.host.AbsoluteSize
+        resolution:SetValue(("%d × %d"):format(size.X,size.Y))
+    end
+    refresh()
+    w:watch(RunService.RenderStepped,function(dt)
+        if w.dead or not w.visible or w.minimized or w.current~=self or not w.gui.Enabled then
+            frames,period=0,0
+            return
+        end
+        frames=frames+1
+        period=period+dt
+        if period>=1 then refresh() frames,period=0,0 end
+    end)
+
+    local runtime=self:AddRightSection("Runtime","bolt",{PlainIcon=true})
+    local name,version=runtimeName()
+    runtime:AddReadout("ExecutorName",{Text="Executor",Default=name,Tooltip=name})
+    runtime:AddReadout("ExecutorVersion",{Text="Version",Default=version,Tooltip=version})
+    runtime:AddReadout("ClientInput",{Text="Input",Default=Input.KeyboardEnabled and "Keyboard"
+        or (Input.TouchEnabled and "Touch" or "Gamepad")})
+    runtime:AddReadout("PlaceId",{Text="Place ID",Default=tostring(game.PlaceId)})
+    runtime:AddReadout("PlaceVersion",{Text="Place version",Default=tostring(game.PlaceVersion)})
+
+    local support=self:AddRightSection("Aetheris support","list-checks")
+    local state=support:AddStatus({Text="Checking interface..."})
+    local menu=support:AddReadout("MenuReady",{Text="Interface"})
+    local artwork=support:AddReadout("ArtReady",{Text="Icons"})
+    local storage=support:AddReadout("SaveReady",{Text="Storage",Tooltip="Checks access to the save list without writing a test file."})
+    local function updateSupport()
+        local mounted=w.gui.Parent~=nil and w.panel.Parent~=nil
+        local icons=w.asset~=nil or w.image~=nil
+        local mode=w:StorageMode()
+        local files=w.storageReadable and mode~="Session only"
+        local available=(mounted and 1 or 0)+(icons and 1 or 0)+(files and 1 or 0)
+        state:SetStatus(("%d of 3 features available"):format(available),available==3 and hex("83D6A1") or hex("DEB974"))
+        menu:SetValue(mounted and "Ready" or "Unavailable")
+        artwork:SetValue(icons and "Ready" or "Unavailable")
+        storage:SetValue(w.storageReadable and mode or "Unavailable")
+    end
+    if w.storageReadable==nil then w:ListConfigs() end
+    updateSupport()
+    support:AddButton({Text="Refresh status",Icon="undo",Callback=function()
+        w:ListConfigs()
+        if not w.dead then updateSupport() refresh() end
+    end})
+    return {Session=session,Performance=performance,Runtime=runtime,Support=support}
+end
+
+function Page:BuildProfiles()
+    local w=self.w
+    local save=self:AddLeftSection("Save profile","save")
+    local name=save:AddInput("ProfileName",{Text="Name",Default="Default",Save=false})
+    local saved=self:AddRightSection("Saved profiles","folder")
+    local list=saved:AddDropdown("Profile",{Text="Profile",Values={},Save=false})
+    local status
+    local function report(message,ok,err)
+        local text=ok and message or tostring(err or "Profile unavailable")
+        status:SetStatus(text,ok and hex("83D6A1") or hex("E9A187"))
+        w:Notify("Profiles",text)
+        return ok
+    end
+    local load,delete,startup
+    local function refresh(selected)
+        local names=w:ListConfigs()
+        list:SetItems(names,selected)
+        for _,item in ipairs({list,load,delete,startup}) do item:SetDisabled(#names==0) end
+    end
+    save:AddButton({Text="Save profile",Icon="save",Style="Primary",Callback=function()
+        if report("Profile saved",w:SaveConfig(name.Value)) then refresh(name.Value) end
+    end})
+    status=save:AddStatus({Text=w:StorageMode()=="Session only" and "Session only" or "Ready"})
+    load=saved:AddButton({Text="Load profile",Icon="play",Callback=function()
+        report("Profile loaded",w:LoadConfig(list.Value))
+    end})
+    delete=saved:AddButton({Text="Delete profile",Icon="trash-2",Style="Destructive",
+        ConfirmText="Delete",Confirm="Delete the selected profile?",Callback=function()
+            local target=list.Value
+            if report("Profile deleted",w:DeleteConfig(target)) then
+                if w:GetAutoloadConfig()==target then w:SetAutoloadConfig("") end
+                refresh()
+            end
+        end})
+    saved:AddDivider()
+    startup=saved:AddButton({Text="Load on startup",Callback=function()
+        report("Startup profile set",w:SetAutoloadConfig(list.Value))
+    end})
+    saved:AddButton({Text="Clear startup profile",Callback=function()
+        report("Startup profile cleared",w:SetAutoloadConfig(""))
+    end})
+    refresh()
+    return {Name=name,List=list,Refresh=refresh}
+end
+
+function Window:LoadAutoloadConfig()
+    local name=self:GetAutoloadConfig()
+    if not name then return false,"No startup profile" end
+    return self:LoadConfig(name)
 end
 
 -- Millionware constructor aliases.
