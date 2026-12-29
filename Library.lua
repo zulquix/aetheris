@@ -2133,6 +2133,38 @@ local function connectInput(w)
 end
 
 
+local function addProfileTier(w,profile,tier)
+    local premium=type(tier)=="string" and string.lower(tier)=="premium"
+    local title=premium and "Premium" or "Freemium"
+    local accent=premium and hex("FFDA91") or hex("DEE3EB")
+    local name=label(profile,player.DisplayName,45,10,U(1,-45,0,19),0,14,ink,"SemiBold")
+    local handle=label(profile,"@"..player.Name,45,30,U(1,-45,0,16),0,12,muted)
+    local badge=frame(profile,45,0,66,17,white,9)
+    badge.Name="TierBadge"
+    gradient(badge,premium and hex("45341C") or hex("2A2D32"),premium and hex("201708") or hex("111215"))
+    stroke(badge,accent,premium and .51 or .74)
+    local gem=frame(badge,7,6,5,5,accent,1)
+    gem.Rotation=45
+    if premium then
+        frame(badge,9,4,1,9,accent,1)
+        frame(badge,5,8,9,1,accent,1)
+    end
+    label(badge,title,14,0,48,17,11,accent,"SemiBold","Center")
+
+    -- Keep long display names readable by moving the pill below the handle.
+    local function fit()
+        local scale=w.scale.Scale*w.zoom.Scale
+        local width=math.ceil(name.TextBounds.X/scale)
+        local inline=width>0 and width+6+66<=name.AbsoluteSize.X/scale
+        name.Position=offset(45,inline and 11 or 4)
+        handle.Position=offset(45,inline and 31 or 22)
+        badge.Position=inline and offset(45+width+6,12) or offset(45,41)
+    end
+    name:GetPropertyChangedSignal("TextBounds"):Connect(fit)
+    name:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+    fit()
+end
+
 function Library:CreateWindow(o)
     o=o or {}
     order+=1
@@ -2193,8 +2225,7 @@ function Library:CreateWindow(o)
     round(image,18)
     stroke(image,edge)
     stroke(frame(profile,28,40,9,9,ink,5),side).Thickness=2
-    label(profile,player.DisplayName,47,10,U(1,-47,0,22),0,14,ink,"SemiBold")
-    label(profile,"@"..player.Name,47,30,U(1,-47,0,20),0,12,muted)
+    addProfileTier(w,profile,o.Tier)
     w.bar=frame(main,179,0,U(1,-179,0,60))
     w.crumb=label(w.bar,"",10,0,110,49,16,ink,"SemiBold")
     w.sep=icon(w,w.bar,"down",0,18,13,muted)
