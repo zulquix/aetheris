@@ -875,6 +875,8 @@ local function uptime(seconds)
 end
 
 function Window:ShowWatermark(visible)
+    self.watermarkEnabled=visible
+    visible=visible and not (self.strip and self.visible and not self.minimized)
     if self.badgeTimer then task.cancel(self.badgeTimer) self.badgeTimer=nil end
     self.badge.Visible=visible
     if not visible or self.dead then return end
@@ -1551,10 +1553,11 @@ function Window:SetWindowSize(width,height)
     local sz=self.host.AbsoluteSize
     if sz.X<10 or sz.Y<10 then return end
     self.requested=V(width,height)
-    local scale=math.min(1,(sz.X-10)/484,(sz.Y-10)/340)
+    local clearance=self.strip and 74 or 0
+    local scale=math.min(1,(sz.X-10)/484,(sz.Y-10)/(340+clearance))
     self.scale.Scale=math.max(.1,scale)
     self.width=math.clamp(width,484,math.max(484,(sz.X-10)/self.scale.Scale))
-    self.height=math.clamp(height,340,math.max(340,(sz.Y-10)/self.scale.Scale))
+    self.height=math.clamp(height,340,math.max(340,(sz.Y-10)/self.scale.Scale-clearance))
     self.sidebar=self.width<670 and 146 or 168
     self.panel.Size=offset(self.width,self.minimized and 60 or self.height)
     self.side.Size=U(0,self.sidebar,1,0)
@@ -1683,8 +1686,19 @@ function Window:SetDim(amount)
     self.dimAmount=math.clamp(amount,.05,.98)
     if self.shade.Active then self:animate(self.shade,{BackgroundTransparency=1-self.dimAmount},.105) end
 end
+function Window:syncStrip()
+    if not self.strip then return end
+    local show=self.visible and not self.minimized
+    self:ShowWatermark(self.watermarkEnabled)
+    if show then self.strip.Visible=true end
+    self:animate(self.strip,{GroupTransparency=show and 0 or 1,Position=U(.5,0,0,show and -8 or -3)},.16,function()
+        self.strip.Visible=show
+    end)
+end
+
 function Window:SetVisible(v)
     self.visible=v
+    self:syncStrip()
     self:updateBackdrop()
     if not v then self:releaseCursor() end
     self:close()
@@ -1702,6 +1716,7 @@ function Window:Minimize(v)
     self.hideResults()
     if v==nil then v=not self.minimized end
     self.minimized=v
+    self:syncStrip()
     self:updateBackdrop()
     self:updateCursor()
     if self.motion[self.panel] then self.motion[self.panel]:Cancel() end
@@ -1718,6 +1733,7 @@ function Window:ShowKeybinds(v) self.showKeys=v self:layoutKeys() end
 function Window:Unload(alreadyDestroying)
     if self.dead then return end
     self.dead=true
+    if self.hopTimer then task.cancel(self.hopTimer) self.hopTimer=nil end
     table.clear(self.activeToasts)
     self:stopSnow()
     if self.badgeTimer then task.cancel(self.badgeTimer) self.badgeTimer=nil end
@@ -2166,9 +2182,163 @@ local function runtimeName()
     return "Not reported","Not reported"
 end
 
+-- Keep the readout aligned with the panel at every display scale.
+local function attachStrip(w,title)
+    if w.strip then return end
+    local strip=new("CanvasGroup",w.panel,{Name="SessionStrip",Size=offset(410,28),
+        AnchorPoint=V(.5,1),Position=U(.5,0,0,-3),GroupTransparency=1,
+        BackgroundColor3=hex("0D0C12"),BorderSizePixel=0,Interactable=false,ZIndex=4})
+    round(strip,8)
+    stroke(strip,hex("302D3E"),.36)
+    local violet=hex("AC96FF")
+    local brand=label(strip,title or "Aetheris",12,0,64,28,14,ink,"Bold")
+    gradient(brand,violet,white,0)
+    frame(strip,78,12,5,5,violet,3)
+    local username=label(strip,player.Name,90,0,146,28,13,ink,"SemiBold")
+    local ping=label(strip,"— ms",0,0,58,28,13,dim,"Medium","Center")
+    local fps=label(strip,"— FPS",0,0,64,28,13,ink,"SemiBold","Center")
+    local players=label(strip,"",0,0,79,28,13,dim,"Medium","Center")
+    local dividers={}
+    for i=1,3 do dividers[i]=frame(strip,0,9,1,10,hex("35333D")) end
+    local function fit()
+        local x=99+math.clamp(math.ceil(username.TextBounds.X/w.scale.Scale),32,146)
+        for i,metric in ipairs({ping,fps,players}) do
+            dividers[i].Position=offset(x,9)
+            metric.Position=offset(x+1,0)
+            x=x+metric.Size.X.Offset+1
+        end
+        strip.Size=offset(x+5,28)
+    end
+    username:GetPropertyChangedSignal("TextBounds"):Connect(fit)
+    w.scale:GetPropertyChangedSignal("Scale"):Connect(fit)
+    w.strip,w.stripStats=strip,{Ping=ping,FPS=fps,Players=players}
+    w:SetWindowSize(w.requested.X,w.requested.Y)
+    fit()
+    w:syncStrip()
+end
+
+-- Only a reported UNC summary counts. Missing data is distinct from zero.
+local function uncResult(input)
+    local s=tostring(input or ""):lower():match("^%s*(.-)%s*$")
+    if #s>512 then return nil end
+    local a,b=s:match("(%d+)%s+out%s+of%s+(%d+)")
+    if not a then a,b=s:match("^(%d+)%s*/%s*(%d+)$") end
+    if a then
+        a,b=tonumber(a),tonumber(b)
+        if b<1 or b>100000 or a>b then return nil end
+        return a/b,("%d / %d passed"):format(a,b)
+    end
+    local pct=s:match("^(%d+%.?%d*)%s*%%?$") or s:match("(%d+%.?%d*)%%%s+success rate")
+    local n=tonumber(pct)
+    if n and n>=0 and n<=100 then return n/100,"Reported score" end
+end
+
+local function addUNC(runtime,initial)
+    local meter=runtime:AddProgress({Id="UNCScore",Text="UNC support",Default=0})
+    local function update(value)
+        local ratio=uncResult(value)
+        meter:SetVisible(ratio~=nil)
+        if ratio then meter:SetValue(ratio) end
+    end
+    local report=runtime:AddInput("UNCReport",{
+        Text="UNC result",Save=false,Default=initial and tostring(initial) or "",
+        Placeholder="Paste a score or passed / total",Icon="chart",
+        Tooltip="Enter a UNC summary, percentage or passed / total. Clear to reset.",
+        Validate=function(value) return value=="" or uncResult(value)~=nil end,
+        Callback=update,
+    })
+    update(report.Value)
+end
+
+local function selectServer(rows,current,lowest,skip)
+    local choice,count=nil,0
+    for _,server in ipairs(rows) do
+        if type(server)=="table" and type(server.id)=="string" and server.id~="" and server.id~=current
+            and not skip[server.id] and type(server.playing)=="number" and type(server.maxPlayers)=="number"
+            and server.playing>0 and server.playing<server.maxPlayers then
+            count=count+1
+            if not choice or (lowest and server.playing<choice.playing)
+                or (not lowest and math.random(count)==1) then choice=server end
+        end
+    end
+    return choice
+end
+
+local function findServer(w,lowest,skip)
+    local url=("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&excludeFullGames=true&limit=100")
+        :format(game.PlaceId,lowest and "Asc" or "Desc")
+    local cursor=""
+    for _=1,3 do
+        if w.dead then return nil end
+        local body=game:HttpGet(url..cursor)
+        local data=Http:JSONDecode(body)
+        if type(data)~="table" or type(data.data)~="table" then error("Invalid server response") end
+        local chosen=selectServer(data.data,game.JobId,lowest,skip)
+        if chosen then return chosen.id end
+        if type(data.nextPageCursor)~="string" or data.nextPageCursor=="" then break end
+        cursor="&cursor="..Http:UrlEncode(data.nextPageCursor)
+    end
+end
+
+local function buildServers(page)
+    local w=page.w
+    local section=page:AddRightSection("Servers","layers")
+    local service=game:GetService("TeleportService")
+    local status=section:AddStatus({Id="ServerStatus",Text="Ready",Color=hex("83D6A1")})
+    local pending,failed={},{}
+    local active=nil
+    local function finish(request,message)
+        if w.dead or active~=request then return end
+        if w.hopTimer then task.cancel(w.hopTimer) w.hopTimer=nil end
+        active=nil
+        if request.target then failed[request.target]=os.clock()+45 end
+        for _,button in ipairs(pending) do button:SetDisabled(false) end
+        status:SetStatus(message,hex("E2B67D"))
+    end
+    w:watch(service.TeleportInitFailed,function(p,_,_,place,options)
+        if p~=player or not active or not active.target or place~=game.PlaceId then return end
+        if options and options.ServerInstanceId~="" and options.ServerInstanceId~=active.target then return end
+        finish(active,"Join failed. Try again.")
+    end)
+    local function start(mode)
+        if w.dead or active then return end
+        if RunService:IsStudio() or game.PlaceId<=0 or game.JobId=="" then
+            status:SetStatus("Requires a live server",hex("E2B67D"))
+            return
+        end
+        local request={}
+        active=request
+        for _,button in ipairs(pending) do button:SetDisabled(true) end
+        status:SetStatus("Finding a server...",w.Accent)
+        w.hopTimer=task.delay(18,function()
+            w.hopTimer=nil
+            finish(request,"Timed out. Try again.")
+        end)
+        for id,expires in pairs(failed) do if expires<=os.clock() then failed[id]=nil end end
+        local ok,target=true,game.JobId
+        if mode~="rejoin" then ok,target=pcall(findServer,w,mode=="low",failed) end
+        if w.dead or active~=request then return end
+        if not ok then finish(request,"Server list unavailable") return end
+        if not target then finish(request,"No other open servers") return end
+        request.target=target
+        status:SetStatus("Joining server...",w.Accent)
+        local sent=pcall(function() service:TeleportToPlaceInstance(game.PlaceId,target,player) end)
+        if not sent then finish(request,"Could not join. Try again.") end
+    end
+    local function action(id,title,ico,mode)
+        table.insert(pending,section:AddButton({Id=id,Text=title,Icon=ico,Confirm=true,ConfirmText="Join",
+            Callback=function() start(mode) end}))
+    end
+    action("ServerHop","Server hop","move-diagonal","hop")
+    action("LowestServer","Join lowest player server","user","low")
+    action("Rejoin","Rejoin current server","undo","rejoin")
+    return section
+end
+
 function Page:BuildHome(o)
     o=o or {}
     local w=self.w
+    if o.Strip~=false then attachStrip(w,o.Brand) end
     local session=self:AddLeftSection("Session","user")
     session:AddBanner({
         Text=o.Title or "AETHERIS", Subtitle="@"..player.Name, Height=80,
@@ -2183,6 +2353,7 @@ function Page:BuildHome(o)
         if w.dead then return end
         local count,limit=#Players:GetPlayers(),math.max(1,Players.MaxPlayers)
         population:SetValue(("%d / %d"):format(count,limit))
+        if w.stripStats then w.stripStats.Players.Text=count..(count==1 and " player" or " players") end
         capacity:SetValue(count/limit)
     end
     w:watch(Players.PlayerAdded,refreshPlayers)
@@ -2200,12 +2371,16 @@ function Page:BuildHome(o)
         if period>0 then fps:SetValue(("%d FPS"):format(math.round(frames/period))) end
         local ok,latency=pcall(function() return player:GetNetworkPing() end)
         ping:SetValue(ok and type(latency)=="number" and ("%d ms"):format(math.round(latency*1000)) or "Unavailable")
+        if w.stripStats then
+            w.stripStats.Ping.Text=ping.Value=="Unavailable" and "— ms" or ping.Value
+            w.stripStats.FPS.Text=period>0 and fps.Value or "— FPS"
+        end
         local size=w.host.AbsoluteSize
         resolution:SetValue(("%d × %d"):format(size.X,size.Y))
     end
     refresh()
     w:watch(RunService.RenderStepped,function(dt)
-        if w.dead or not w.visible or w.minimized or w.current~=self or not w.gui.Enabled then
+        if w.dead or not w.visible or w.minimized or (w.current~=self and not w.strip) or not w.gui.Enabled then
             frames,period=0,0
             return
         end
@@ -2223,29 +2398,9 @@ function Page:BuildHome(o)
     runtime:AddReadout("PlaceId",{Text="Place ID",Default=tostring(game.PlaceId)})
     runtime:AddReadout("PlaceVersion",{Text="Place version",Default=tostring(game.PlaceVersion)})
 
-    local support=self:AddRightSection("Aetheris support","list-checks")
-    local state=support:AddStatus({Text="Checking interface..."})
-    local menu=support:AddReadout("MenuReady",{Text="Interface"})
-    local artwork=support:AddReadout("ArtReady",{Text="Icons"})
-    local storage=support:AddReadout("SaveReady",{Text="Storage",Tooltip="Checks access to the save list without writing a test file."})
-    local function updateSupport()
-        local mounted=w.gui.Parent~=nil and w.panel.Parent~=nil
-        local icons=w.asset~=nil or w.image~=nil
-        local mode=w:StorageMode()
-        local files=w.storageReadable and mode~="Session only"
-        local available=(mounted and 1 or 0)+(icons and 1 or 0)+(files and 1 or 0)
-        state:SetStatus(("%d of 3 features available"):format(available),available==3 and hex("83D6A1") or hex("DEB974"))
-        menu:SetValue(mounted and "Ready" or "Unavailable")
-        artwork:SetValue(icons and "Ready" or "Unavailable")
-        storage:SetValue(w.storageReadable and mode or "Unavailable")
-    end
-    if w.storageReadable==nil then w:ListConfigs() end
-    updateSupport()
-    support:AddButton({Text="Refresh status",Icon="undo",Callback=function()
-        w:ListConfigs()
-        if not w.dead then updateSupport() refresh() end
-    end})
-    return {Session=session,Performance=performance,Runtime=runtime,Support=support}
+    addUNC(runtime,o.UNC)
+    local servers=buildServers(self)
+    return {Session=session,Performance=performance,Runtime=runtime,Servers=servers}
 end
 
 function Page:BuildProfiles()

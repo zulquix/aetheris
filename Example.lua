@@ -5,7 +5,7 @@ local function supportsExample(source)
     for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig" }) do
         if not source:find(":" .. name .. "(", 1, true) then return false end
     end
-    return true
+    return source:find("function Window:syncStrip(", 1, true) ~= nil
 end
 
 local function loadLibrary()
@@ -18,7 +18,7 @@ local function loadLibrary()
         ok, source = pcall(function() return readfile("Aetheris/Library.lua") end)
     end
     assert(ok and supportsExample(source),
-        "Aetheris v1.1 required. Update Library.lua on GitHub or in the Aetheris folder.")
+        "Aetheris v1.2 required. Update Library.lua on GitHub or in the Aetheris folder.")
     return assert(loadstring(source, "Aetheris"))()
 end
 
@@ -26,7 +26,7 @@ local Library = loadLibrary()
 
 local Window = Library:CreateWindow({
     Title = "Aetheris",
-    Version = "v1.1",
+    Version = "v1.2",
     Size = UDim2.fromOffset(760, 560),
     ToggleKey = Enum.KeyCode.RightShift,
     KeybindTray = true,
