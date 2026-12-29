@@ -58,7 +58,7 @@ local Window = Library:CreateWindow({
 
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
-    Combat = Window:AddTab("Combat", "zap", "General"),
+    Combat = Window:AddTab("Combat", "crosshair", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
