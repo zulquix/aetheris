@@ -26,6 +26,7 @@ local Library = loadLibrary()
 
 local Window = Library:CreateWindow({
     Title = "Aetheris",
+    Tier = "Freemium", -- Use "Premium" for paid scripts. Display only.
     Version = "v1.2",
     Size = UDim2.fromOffset(760, 560),
     ToggleKey = Enum.KeyCode.RightShift,
