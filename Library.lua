@@ -1118,16 +1118,8 @@ local function createKeyTray(w,enabled)
     overlayGlow(w.keys,radius.popup)
     local faceplate=frame(w.keys,0,0,U(1,0,1,0),0,base,radius.popup)
     stroke(faceplate,hex("343434"),.15)
-    -- A small outlined keyboard with staggered keys and a space bar.
-    local keyboard=frame(faceplate,12,10,18,12,nil,3)
-    stroke(keyboard,ink,.1)
-    for row=0,1 do
-        for col=0,4-row do
-            frame(keyboard,2+row*1.5+col*3,2+row*3,2,2,ink,1)
-        end
-    end
-    frame(keyboard,4,8,10,2,ink,1)
-    label(faceplate,"Keybinds",38,0,144,32,14,ink,"SemiBold")
+    icon(w,faceplate,"zap",12,8,16,ink)
+    label(faceplate,"Keybinds",35,0,147,32,14,ink,"SemiBold")
     w.keyList=scroll(faceplate,5,33,U(1,-8,1,-37))
     w.emptyKeys=label(faceplate,"No binds active",12,32,170,26,13,muted)
     w.showKeys=enabled
