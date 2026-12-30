@@ -451,6 +451,8 @@ local function syncSilentAim()
     end
 end
 silent:OnChanged(function(enabled)
+    -- OnChanged replaces the existing callback; redraw here alongside activation.
+    drawFov()
     if enabled and not fighterController then
         silent:SetValue(false)
         Window:Notify("Silent aim unavailable","FighterController could not be loaded. See output for details.",4)
