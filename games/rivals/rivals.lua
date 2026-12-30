@@ -70,6 +70,35 @@ Tabs.Visuals:SetFolded(true,true)
 
 Tabs.Home:BuildHome()
 
+local espOptions = {}
+do
+    local PlayerESP = Tabs.Player:AddLeftSection("Player ESP", "user")
+    espOptions.Enabled = PlayerESP:AddToggle("PlayerESP", { Text = "Enable ESP", Default = false })
+    espOptions.TeamCheck = PlayerESP:AddToggle("ESPTeamCheck", { Text = "Team check", Default = true })
+    espOptions.Box = PlayerESP:AddToggle("ESPBox", { Text = "Box", Default = true })
+    espOptions.Fill = PlayerESP:AddToggle("ESPBoxFill", { Text = "Box fill", Default = false })
+    espOptions.HealthBar = PlayerESP:AddToggle("ESPHealthBar", { Text = "Health bar", Default = true })
+    espOptions.HealthText = PlayerESP:AddToggle("ESPHealthText", { Text = "Health text", Default = true })
+    espOptions.Name = PlayerESP:AddToggle("ESPName", { Text = "Name", Default = true })
+    espOptions.Weapon = PlayerESP:AddToggle("ESPWeapon", { Text = "Weapon", Default = true })
+    espOptions.Distance = PlayerESP:AddToggle("ESPDistance", { Text = "Distance", Default = true })
+    local Extras = Tabs.Player:AddRightSection("ESP extras", "layers")
+    espOptions.Tracers = Extras:AddToggle("ESPTracers", { Text = "Tracers", Default = false })
+    espOptions.Chams = Extras:AddToggle("ESPChams", { Text = "Chams", Default = false })
+    espOptions.Arrows = Extras:AddToggle("ESPOffscreenArrows", { Text = "Offscreen arrows", Default = false })
+    local Appearance = Tabs.Player:AddRightSection("Appearance", "palette")
+    espOptions.Color = Appearance:AddColorPicker("ESPColor", { Text = "ESP color", Default = Color3.fromRGB(145,190,255) })
+    espOptions.FillOpacity = Appearance:AddSlider("ESPFillOpacity", {
+        Text = "Box fill opacity", Min = 0, Max = 70, Default = 12, Suffix = "%",
+    })
+    espOptions.ChamsOpacity = Appearance:AddSlider("ESPChamsOpacity", {
+        Text = "Chams fill opacity", Min = 0, Max = 100, Default = 25, Suffix = "%",
+    })
+    espOptions.Range = Appearance:AddSlider("ESPRange", {
+        Text = "Max distance", Min = 100, Max = 5000, Default = 2500, Suffix = " studs",
+    })
+end
+
 local Aim = Tabs.Aimbot:AddLeftSection("Aim settings", "crosshair")
 
 local assist = Aim:AddToggle("AimAssist", { Text = "Aim assist", Default = false })
@@ -471,6 +500,307 @@ do
     end
 end
 
+-- ESP owns one overlay and its own Highlights; it never edits characters.
+local function createPlayerESP(options,environment)
+    environment=environment or {}
+    local Window=environment.Window or Window
+    local players=environment.Players or players
+    local me=environment.LocalPlayer or me
+    local fighterController=environment.FighterController or fighterController
+    local workspace=environment.Workspace or workspace
+    local renderer = { entries = {}, dead = false }
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AetherisPlayerESP"
+    gui.ScreenInsets = Enum.ScreenInsets.None
+    gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = Window.gui.DisplayOrder-2
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = Window.gui.Parent
+    local highlights = Instance.new("Folder")
+    highlights.Name = "AetherisESPHighlights"
+    highlights.Parent = environment.HighlightParent or workspace
+    local U,V = UDim2.fromOffset,Vector2.new
+    local bodyNames = {
+        Head=true,Torso=true,UpperTorso=true,LowerTorso=true,
+        ["Left Arm"]=true,["Right Arm"]=true,["Left Leg"]=true,["Right Leg"]=true,
+        LeftUpperArm=true,LeftLowerArm=true,LeftHand=true,RightUpperArm=true,RightLowerArm=true,RightHand=true,
+        LeftUpperLeg=true,LeftLowerLeg=true,LeftFoot=true,RightUpperLeg=true,RightLowerLeg=true,RightFoot=true,
+    }
+    local corners = {}
+    for _,x in ipairs({-1,1}) do for _,y in ipairs({-1,1}) do for _,z in ipairs({-1,1}) do
+        table.insert(corners,Vector3.new(x,y,z))
+    end end end
+    local function frame(parent,name)
+        local f=Instance.new("Frame")
+        f.Name=name;f.BackgroundTransparency=1;f.BorderSizePixel=0
+        f.Parent=parent
+        return f
+    end
+    local function stroke(parent,color,thickness)
+        local s=Instance.new("UIStroke")
+        s.Color=color;s.Thickness=thickness or 1;s.Parent=parent
+        return s
+    end
+    local function text(parent,name,size)
+        local label=Instance.new("TextLabel")
+        label.Name=name;label.BackgroundTransparency=1;label.BorderSizePixel=0
+        label.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.Medium)
+        label.TextSize=size;label.TextColor3=Color3.fromRGB(240,243,248)
+        label.TextStrokeColor3=Color3.new();label.TextStrokeTransparency=.15
+        label.RichText=false;label.TextTruncate=Enum.TextTruncate.AtEnd
+        label.ZIndex=3;label.Parent=parent
+        return label
+    end
+    local function removeHighlight(e)
+        if e.highlight then e.highlight:Destroy();e.highlight=nil end
+    end
+    local function hide(e)
+        e.group.Visible=false
+        removeHighlight(e)
+    end
+    local function destroyEntry(other)
+        local e=renderer.entries[other]
+        if not e then return end
+        removeHighlight(e)
+        e.group:Destroy()
+        renderer.entries[other]=nil
+    end
+    local function newEntry(other)
+        local e={}
+        e.group=frame(gui,other.Name)
+        e.group.Size=UDim2.fromScale(1,1)
+        e.group.Visible=false
+        e.box=frame(e.group,"Box")
+        e.box.BackgroundColor3=options.Color.Value
+        e.boxLine=stroke(e.box,options.Color.Value)
+        e.boxOutline=frame(e.box,"Outline")
+        e.boxOutline.Position=U(-1,-1);e.boxOutline.Size=UDim2.new(1,2,1,2)
+        e.outerLine=stroke(e.boxOutline,Color3.new())
+        e.outerLine.Transparency=.25
+        e.health=frame(e.group,"HealthBar")
+        e.health.BackgroundTransparency=.15;e.health.BackgroundColor3=Color3.new()
+        e.healthFill=frame(e.health,"Fill");e.healthFill.BackgroundTransparency=0
+        e.healthText=text(e.group,"Health",12)
+        e.healthText.AnchorPoint=V(1,.5);e.healthText.TextXAlignment=Enum.TextXAlignment.Right
+        e.name=text(e.group,"Name",13);e.name.AnchorPoint=V(.5,0)
+        e.name.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
+        e.weapon=text(e.group,"Weapon",12);e.weapon.AnchorPoint=V(.5,0)
+        e.distance=text(e.group,"Distance",12);e.distance.AnchorPoint=V(.5,0)
+        e.tracerShadow=frame(e.group,"TracerOutline")
+        e.tracerShadow.AnchorPoint=V(.5,.5);e.tracerShadow.BackgroundTransparency=.35
+        e.tracerShadow.BackgroundColor3=Color3.new();e.tracerShadow.ZIndex=0
+        e.tracer=frame(e.group,"Tracer")
+        e.tracer.AnchorPoint=V(.5,.5);e.tracer.BackgroundTransparency=.15
+        e.arrow=text(e.group,"OffscreenArrow",22)
+        e.arrow.AnchorPoint=V(.5,.5);e.arrow.Size=U(26,26);e.arrow.Text="▲"
+        e.arrowDistance=text(e.group,"ArrowDistance",12);e.arrowDistance.AnchorPoint=V(.5,0)
+        e.nextBounds=0;e.nextText=0
+        renderer.entries[other]=e
+        return e
+    end
+    local function eligible(other)
+        if other==me then return false end
+        local myEnvironment,otherEnvironment=me:GetAttribute("EnvironmentID"),other:GetAttribute("EnvironmentID")
+        if myEnvironment~=nil and otherEnvironment~=nil and myEnvironment~=otherEnvironment then return false end
+        if not options.TeamCheck.Value then return true end
+        local myTeam,otherTeam=me:GetAttribute("TeamID"),other:GetAttribute("TeamID")
+        if myTeam~=nil and otherTeam~=nil and myTeam~="" and otherTeam~="" then return myTeam~=otherTeam end
+        return not (me.Team and other.Team and not me.Neutral and not other.Neutral and me.Team==other.Team)
+    end
+    local function bodyBounds(character,root)
+        local minimum=Vector3.new(math.huge,math.huge,math.huge)
+        local maximum=-minimum
+        local found=false
+        for _,part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") and bodyNames[part.Name] then
+                found=true
+                local relative=root.CFrame:ToObjectSpace(part.CFrame)
+                for _,sign in ipairs(corners) do
+                    local p=relative:PointToWorldSpace(part.Size*.5*sign)
+                    minimum=Vector3.new(math.min(minimum.X,p.X),math.min(minimum.Y,p.Y),math.min(minimum.Z,p.Z))
+                    maximum=Vector3.new(math.max(maximum.X,p.X),math.max(maximum.Y,p.Y),math.max(maximum.Z,p.Z))
+                end
+            end
+        end
+        if not found then return Vector3.zero,Vector3.new(4,6,2) end
+        return (minimum+maximum)*.5,maximum-minimum+Vector3.new(.15,.15,.15)
+    end
+    local function screenBounds(camera,world,size)
+        local left,top,right,bottom=math.huge,math.huge,-math.huge,-math.huge
+        for _,sign in ipairs(corners) do
+            local point=camera:WorldToViewportPoint(world:PointToWorldSpace(size*.5*sign))
+            if point.Z<=.1 then return end
+            left,top=math.min(left,point.X),math.min(top,point.Y)
+            right,bottom=math.max(right,point.X),math.max(bottom,point.Y)
+        end
+        local viewport=camera.ViewportSize
+        if right<0 or bottom<0 or left>viewport.X or top>viewport.Y then return end
+        left,top=math.max(2,left),math.max(2,top)
+        right,bottom=math.min(viewport.X-2,right),math.min(viewport.Y-2,bottom)
+        if right-left<2 or bottom-top<2 then return end
+        return left,top,right-left,bottom-top
+    end
+    local function arrowPoint(camera,position)
+        local p=camera.CFrame:PointToObjectSpace(position)
+        local direction=V(p.X,-p.Y)
+        if direction.Magnitude<.001 then direction=V(0,p.Z>0 and 1 or -1) end
+        direction=direction.Unit
+        local viewport=camera.ViewportSize
+        local rx,ry=math.max(20,viewport.X*.5-32),math.max(20,viewport.Y*.5-40)
+        local scale=1/math.sqrt((direction.X/rx)^2+(direction.Y/ry)^2)
+        return viewport*.5+direction*scale,math.deg(math.atan2(direction.Y,direction.X))+90
+    end
+    local function healthColor(ratio)
+        local red,yellow,green=Color3.fromRGB(239,86,91),Color3.fromRGB(240,196,81),Color3.fromRGB(112,222,150)
+        return ratio<.5 and red:Lerp(yellow,ratio*2) or yellow:Lerp(green,(ratio-.5)*2)
+    end
+    local function weaponName(other,character)
+        local fighter=fighterController and fighterController._player_to_fighter and fighterController._player_to_fighter[other]
+        local item=fighter and fighter.EquippedItem
+        if item then
+            local function readable(value) return type(value)=="string" and value~="" and value or nil end
+            local name=readable(item.ViewModel and item.ViewModel.Name)
+                or readable(item.Info and item.Info.DisplayName) or readable(item.Info and item.Info.Name)
+                or readable(item.Name) or readable(item.Data and item.Data.Name)
+            if name then return name end
+        end
+        local tool=character:FindFirstChildOfClass("Tool")
+        if tool then return tool.Name end
+        return item and "Equipped" or "Unarmed"
+    end
+    local function line(f,from,to,thickness)
+        local delta=to-from
+        f.Position=U((from.X+to.X)*.5,(from.Y+to.Y)*.5)
+        f.Size=U(delta.Magnitude,thickness)
+        f.Rotation=math.deg(math.atan2(delta.Y,delta.X))
+    end
+    function renderer:Clear()
+        local pending={}
+        for other in pairs(self.entries) do table.insert(pending,other) end
+        for _,other in ipairs(pending) do destroyEntry(other) end
+    end
+    function renderer:ClearHighlights()
+        for _,e in pairs(self.entries) do removeHighlight(e) end
+    end
+    function renderer:Update()
+        if self.dead or Window.dead then return end
+        local camera=workspace.CurrentCamera
+        if not options.Enabled.Value or not camera or camera.ViewportSize.X<64 or camera.ViewportSize.Y<64 then
+            for _,e in pairs(self.entries) do hide(e) end
+            return
+        end
+        local now=os.clock()
+        local localRoot=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        local origin=localRoot and localRoot.Position or camera.CFrame.Position
+        for _,other in ipairs(players:GetPlayers()) do
+            local character=other.Character
+            local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+            local root=character and character:FindFirstChild("HumanoidRootPart")
+            local e=self.entries[other]
+            local valid=eligible(other) and character and character.Parent and humanoid and humanoid.Health>0
+                and root and root:IsA("BasePart")
+            local distance=valid and (origin-root.Position).Magnitude or math.huge
+            if not valid or distance>options.Range.Value then
+                if e then hide(e) end
+                continue
+            end
+            e=e or newEntry(other)
+            if e.character~=character or e.root~=root then
+                removeHighlight(e);e.character,e.root=character,root;e.nextBounds,e.nextText=0,0
+            end
+            if now>=e.nextBounds then
+                e.center,e.boundsSize=bodyBounds(character,root);e.nextBounds=now+.18
+            end
+            local tint=options.Color.Value
+            local x,y,width,height=screenBounds(camera,root.CFrame*CFrame.new(e.center),e.boundsSize)
+            local onScreen=x~=nil
+            e.group.Visible=true
+            e.box.Visible=onScreen and (options.Box.Value or options.Fill.Value)
+            e.health.Visible=onScreen and options.HealthBar.Value
+            e.healthText.Visible=onScreen and options.HealthText.Value
+            e.name.Visible=onScreen and options.Name.Value
+            e.weapon.Visible=onScreen and options.Weapon.Value
+            e.distance.Visible=onScreen and options.Distance.Value
+            e.tracer.Visible=onScreen and options.Tracers.Value
+            e.tracerShadow.Visible=e.tracer.Visible
+            local _,rootOnScreen=camera:WorldToViewportPoint(root.Position)
+            e.arrow.Visible=not onScreen and not rootOnScreen and options.Arrows.Value
+            e.arrowDistance.Visible=e.arrow.Visible and options.Distance.Value
+            if now>=e.nextText then
+                e.name.Text=other.DisplayName or other.Name
+                e.weapon.Text=weaponName(other,character)
+                local label=string.format("%d studs",math.floor(distance+.5))
+                e.distance.Text,e.arrowDistance.Text=label,label
+                e.nextText=now+.12
+            end
+            if onScreen then
+                e.box.Position=U(math.floor(x),math.floor(y))
+                e.box.Size=U(math.floor(width),math.floor(height))
+                e.box.BackgroundColor3=tint
+                e.box.BackgroundTransparency=options.Fill.Value and 1-options.FillOpacity.Value/100 or 1
+                e.boxLine.Color=tint;e.boxLine.Enabled=options.Box.Value;e.outerLine.Enabled=options.Box.Value
+                local ratio=math.clamp(humanoid.Health/math.max(1,humanoid.MaxHealth),0,1)
+                local health=healthColor(ratio)
+                e.health.Position=U(math.floor(x)-8,math.floor(y))
+                e.health.Size=U(4,math.floor(height))
+                local inner=math.max(1,math.floor(height)-2)
+                e.healthFill.Position=U(1,1+inner*(1-ratio));e.healthFill.Size=U(2,inner*ratio)
+                e.healthFill.BackgroundColor3=health
+                e.healthText.Text=tostring(math.ceil(humanoid.Health));e.healthText.TextColor3=health
+                e.healthText.Size=U(52,16);e.healthText.Position=U(x-11,y+height*(1-ratio))
+                local labelWidth=math.min(camera.ViewportSize.X-8,math.clamp(width+70,100,200))
+                local centerX=math.clamp(x+width*.5,labelWidth*.5+4,camera.ViewportSize.X-labelWidth*.5-4)
+                local nameOn,weaponOn,distanceOn=options.Name.Value,options.Weapon.Value,options.Distance.Value
+                local belowRows=(weaponOn and 1 or 0)+(distanceOn and 1 or 0)
+                local nameY,weaponY,distanceY=y-19,y+height+3,y+height+3+(weaponOn and 16 or 0)
+                if (nameOn and nameY<2) or weaponY+belowRows*16>camera.ViewportSize.Y-2 then
+                    local total=belowRows+(nameOn and 1 or 0)
+                    local stack=y+height+3
+                    if stack+total*16>camera.ViewportSize.Y-2 then stack=y-total*16-3 end
+                    stack=math.clamp(stack,2,camera.ViewportSize.Y-total*16-2)
+                    nameY=stack
+                    if nameOn then stack+=16 end
+                    weaponY=stack
+                    if weaponOn then stack+=16 end
+                    distanceY=stack
+                end
+                e.name.Size=U(labelWidth,16);e.name.Position=U(centerX,nameY)
+                e.weapon.Size=U(labelWidth,16);e.weapon.Position=U(centerX,weaponY)
+                e.distance.Size=U(labelWidth,16);e.distance.Position=U(centerX,distanceY)
+                if e.tracer.Visible then
+                    local from=V(camera.ViewportSize.X*.5,camera.ViewportSize.Y-18)
+                    local to=V(x+width*.5,y+height)
+                    line(e.tracerShadow,from,to,3);line(e.tracer,from,to,1)
+                    e.tracer.BackgroundColor3=tint
+                end
+            elseif e.arrow.Visible then
+                local point,angle=arrowPoint(camera,root.Position)
+                e.arrow.Position=U(point.X,point.Y);e.arrow.Rotation=angle;e.arrow.TextColor3=tint
+                e.arrowDistance.Size=U(110,16);e.arrowDistance.Position=U(point.X,point.Y+15)
+            end
+            if options.Chams.Value then
+                if not e.highlight then
+                    local h=Instance.new("Highlight")
+                    h.Name="PlayerESP";h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop;h.Parent=highlights;e.highlight=h
+                end
+                e.highlight.Adornee=character;e.highlight.FillColor=tint;e.highlight.OutlineColor=tint
+                e.highlight.FillTransparency=1-options.ChamsOpacity.Value/100;e.highlight.OutlineTransparency=.15
+            else removeHighlight(e) end
+        end
+    end
+    local removing=players.PlayerRemoving:Connect(destroyEntry)
+    function renderer:Destroy()
+        if self.dead then return end
+        self.dead=true;removing:Disconnect();self:Clear();gui:Destroy();highlights:Destroy()
+    end
+    return renderer
+end
+local espRenderer = createPlayerESP(espOptions)
+espOptions.Enabled:OnChanged(function(enabled) if not enabled then espRenderer:Clear() end end)
+espOptions.TeamCheck:OnChanged(function() espRenderer:Clear() end)
+espOptions.Chams:OnChanged(function(enabled) if not enabled then espRenderer:ClearHighlights() end end)
+
 local function silentScreenPoint()
     local camera, character = workspace.CurrentCamera, me.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -653,6 +983,7 @@ trigger:OnChanged(function(enabled)
 end)
 
 local function updateAim(dt)
+    espRenderer:Update()
     updateTrigger(os.clock())
     syncSilentAim()
     local camera = workspace.CurrentCamera
@@ -686,6 +1017,7 @@ Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     detachSilentAim()
     triggerTimer:Reset(true)
+    espRenderer:Destroy()
     reticle:Destroy()
     locked = nil
 end)
