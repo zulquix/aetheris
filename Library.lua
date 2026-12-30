@@ -1228,7 +1228,7 @@ function Section:AddReadout(id,o)
     local value=label(c.node,"",0,0,U(1-split,-3,1,0),0,14,ink,"SemiBold","Right")
     value.Position=U(split,3,0,0)
     function c:render()
-        value.Text=tostring(self.Value or "-")
+        value.Text=tostring(self.Value or "—")
     end
     return c:SetValue(o.Default,nil,true)
 end
@@ -2615,8 +2615,8 @@ local function attachStrip(w,title)
     label(strip,title or "Aetheris",12,0,64,28,14,ink,"Bold")
     frame(strip,78,12,5,5,dim,3)
     local username=label(strip,player.Name,90,0,146,28,13,ink,"SemiBold")
-    local ping=label(strip,"- ms",0,0,58,28,13,dim,"Medium","Center")
-    local fps=label(strip,"- FPS",0,0,64,28,13,ink,"SemiBold","Center")
+    local ping=label(strip,"— ms",0,0,58,28,13,dim,"Medium","Center")
+    local fps=label(strip,"— FPS",0,0,64,28,13,ink,"SemiBold","Center")
     local players=label(strip,"",0,0,79,28,13,dim,"Medium","Center")
     local dividers={}
     for i=1,3 do dividers[i]=frame(strip,0,9,1,10,hex("333333")) end
@@ -2759,11 +2759,11 @@ function Page:BuildHome(o)
         local ok,latency=pcall(function() return player:GetNetworkPing() end)
         ping:SetValue(ok and type(latency)=="number" and ("%d ms"):format(math.round(latency*1000)) or "Unavailable")
         if w.stripStats then
-            w.stripStats.Ping.Text=ping.Value=="Unavailable" and "- ms" or ping.Value
-            w.stripStats.FPS.Text=period>0 and fps.Value or "- FPS"
+            w.stripStats.Ping.Text=ping.Value=="Unavailable" and "— ms" or ping.Value
+            w.stripStats.FPS.Text=period>0 and fps.Value or "— FPS"
         end
         local size=w.host.AbsoluteSize
-        resolution:SetValue(("%d x %d"):format(size.X,size.Y))
+        resolution:SetValue(("%d × %d"):format(size.X,size.Y))
     end
     refresh()
     w:watch(RunService.RenderStepped,function(dt)
