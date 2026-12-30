@@ -1431,19 +1431,53 @@ local function makePage(w,name)
 end
 -- Each navigation entry is built once. Nested pages share the same sidebar
 -- and full-height content area as regular pages.
+local function navMotionPreference(w)
+    local ok,reduced=pcall(function() return game:GetService("GuiService").ReducedMotionEnabled end)
+    w.navReducedMotion=ok and reduced==true
+end
+local function navAnimate(w,obj,props,seconds,after,delay,instant)
+    if instant or w.navReducedMotion then
+        local old=w.motion[obj]
+        if old then w.motion[obj]=nil old:Cancel() end
+        for key,value in props do obj[key]=value end
+        if after and not w.dead then after() end
+    else
+        w:animate(obj,props,seconds,after,delay)
+    end
+end
 local function navRow(page,ico)
     local w=page.w
     local nested=page.sub~=nil
-    local f=frame(w.nav,0,0,U(1,-4,0,34))
-    f.Name=page.name
-    page.bg=f
+    local slot=frame(w.nav,0,0,U(1,-4,0,34))
+    slot.Name=page.name
+    slot.ClipsDescendants=true
+    page.bg=slot
+    local f
     if nested then
-        page.selection=frame(f,0,1,U(1,0,1,-2),0,white,6)
-        page.selection.BackgroundTransparency=1
-        page.selectedDot=right(frame(f,0,0,5,5,white,3),13,15)
-        page.selectedDot.BackgroundTransparency=1
+        f=new("CanvasGroup",slot,{Name="Row",BackgroundTransparency=1,BorderSizePixel=0,
+            AnchorPoint=V(.5,.5),Position=U(.5,0,0,17),Size=U(1,0,0,34),GroupTransparency=0})
+        page.navReveal=new("NumberValue",slot,{Name="Reveal",Value=page.sub.folded and 0 or 1})
+        page.navReveal.Changed:Connect(function()
+            if not w.dead then w:navLayout() end
+        end)
+    else
+        f=frame(slot,0,0,U(1,0,0,34))
+        f.AnchorPoint=V(.5,.5)
+        f.Position=U(.5,0,0,17)
     end
-    local hover=frame(f,0,1,U(1,0,1,-2),0,white,6)
+    page.navBody=f
+    page.pressScale=new("UIScale",f,{Scale=1})
+    if nested then
+        page.selection=frame(f,0,1,U(1,0,1,-2),0,white,7)
+        page.selection.BackgroundTransparency=1
+        page.selectionBorder=stroke(page.selection,white,1)
+        page.selectedDot=frame(f,0,0,5,5,white,3)
+        page.selectedDot.AnchorPoint=V(.5,.5)
+        page.selectedDot.Position=U(1,-15.5,0,17)
+        page.selectedDot.BackgroundTransparency=1
+        page.dotScale=new("UIScale",page.selectedDot,{Scale=1})
+    end
+    local hover=frame(f,0,1,U(1,0,1,-2),0,white,7)
     hover.BackgroundTransparency=1
     local mark=frame(f,0,0,3,0,white,2)
     mark.AnchorPoint=V(0,.5)
@@ -1463,13 +1497,28 @@ local function navRow(page,ico)
         end
     end)
     button.Name="Select"
-    w:hover(button,hover,1,.955)
     local function shift(on)
-        w:animate(page.label,{Position=offset(x+25+(on and 2 or 0),0),
-            TextColor3=on and white or (page.navState=="selected" and ink or page.navState=="parent" and dim or hex("A7A7A7"))},.14)
+        page.hovered=on
+        navMotionPreference(w)
+        local selected=page.navState=="selected"
+        local textX=x+25+(selected and 2 or 0)
+        navAnimate(w,hover,{BackgroundTransparency=on and .94 or 1},.16)
+        navAnimate(w,page.label,{Position=offset(textX+(on and not w.navReducedMotion and 3 or 0),0),
+            TextColor3=on and white or selected and ink or page.navState=="parent" and dim or hex("A7A7A7")},.17)
+        if not on then navAnimate(w,page.pressScale,{Scale=1},.18) end
     end
     button.MouseEnter:Connect(function() shift(true) end)
     button.MouseLeave:Connect(function() shift(false) end)
+    local function press(active)
+        navMotionPreference(w)
+        navAnimate(w,page.pressScale,{Scale=active and not w.navReducedMotion and .975 or 1},active and .09 or .18)
+    end
+    local function pressInput(input)
+        return input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch
+            or input.KeyCode==Enum.KeyCode.ButtonA
+    end
+    button.InputBegan:Connect(function(input) if pressInput(input) then press(true) end end)
+    button.InputEnded:Connect(function(input) if pressInput(input) then press(false) end end)
 end
 
 local function paintRow(page,selected,parent)
@@ -1477,24 +1526,44 @@ local function paintRow(page,selected,parent)
     if state==page.navState then return end
     page.navState=state
     local w=page.w
+    navMotionPreference(w)
     page.label.FontFace=face(selected and "SemiBold" or "Medium")
-    w:animate(page.label,{Position=offset(page.sub and 45 or 35,0),TextColor3=selected and ink or parent and dim or hex("A7A7A7")},.12)
-    w:animate(page.icon,{ImageColor3=selected and white or parent and dim or muted},.12)
-    w:animate(page.indicator,{Size=offset(3,selected and not page.sub and 18 or 0)},.14)
+    local textX=(page.sub and 45 or 35)+(selected and 2 or 0)
+    navAnimate(w,page.label,{Position=offset(textX+(page.hovered and not w.navReducedMotion and 3 or 0),0),
+        TextColor3=selected and ink or parent and dim or hex("A7A7A7")},.19)
+    navAnimate(w,page.icon,{ImageColor3=selected and white or parent and dim or muted},.19)
+    navAnimate(w,page.indicator,{Size=offset(3,selected and not page.sub and 18 or 0)},.2)
     if page.selection then
-        w:animate(page.selection,{BackgroundTransparency=selected and .92 or 1},.12)
-        w:animate(page.selectedDot,{BackgroundTransparency=selected and 0 or 1},.12)
+        navAnimate(w,page.selection,{BackgroundTransparency=selected and .89 or 1},.22)
+        navAnimate(w,page.selectionBorder,{Transparency=selected and .86 or 1},.22)
+        navAnimate(w,page.selectedDot,{BackgroundTransparency=selected and 0 or 1},.15)
+        if selected and not w.navReducedMotion then
+            page.dotScale.Scale=.65
+            navAnimate(w,page.dotScale,{Scale=1.3},.11,function()
+                if page.navState=="selected" then navAnimate(w,page.dotScale,{Scale=1},.19) end
+            end)
+        else
+            navAnimate(w,page.dotScale,{Scale=1},.14)
+        end
     end
 end
 
-function Page:SetFolded(folded)
-    if not self.arrow or self.folded==folded then return end
+function Page:SetFolded(folded,instant)
+    if not self.arrow then return end
+    folded=folded==true
+    if self.folded==folded and not instant then return end
     self.folded=folded
     local w=self.w
-    w:animate(self.arrow,{Rotation=folded and -90 or 0})
+    navMotionPreference(w)
+    navAnimate(w,self.arrow,{Rotation=folded and -90 or 0},.24,nil,nil,instant)
     if w.current and w.current.sub==self then
         paintRow(self,folded,not folded)
         paintRow(w.current,not folded,false)
+    end
+    for i,sub in self.subs do
+        local delay=folded and math.min((#self.subs-i)*.012,.06) or math.min((i-1)*.028,.14)
+        navAnimate(w,sub.navReveal,{Value=folded and 0 or 1},folded and .19 or .29,
+            i==#self.subs and function() w:revealNav() end or nil,delay,instant)
     end
     w:navLayout()
     w:revealNav()
@@ -1585,11 +1654,18 @@ end
 
 function Window:navLayout()
     local y=0
-    local function place(page,visible)
-        page.bg.Visible=visible
-        if visible then
+    local function place(page,visible,reveal,interactive)
+        reveal=visible and (reveal or 1) or 0
+        page.bg.Visible=reveal>.001
+        page.bg.Interactable=visible and interactive~=false and reveal>.1
+        if reveal>0 then
             page.bg.Position=offset(0,y)
-            y+=36
+            page.bg.Size=U(1,-4,0,34*reveal)
+            y+=36*reveal
+        end
+        if page.navReveal then
+            page.navBody.GroupTransparency=1-reveal
+            page.navBody.Position=U(.5,self.navReducedMotion and 0 or -10*(1-reveal),0,17)
         end
     end
     for _,group in self.categories do
@@ -1598,13 +1674,14 @@ function Window:navLayout()
         for _,tab in group.tabs do
             place(tab,not group.collapsed)
             for _,sub in tab.subs do
-                place(sub,not group.collapsed and not tab.folded)
+                place(sub,not group.collapsed,sub.navReveal.Value,not tab.folded)
             end
         end
         y+=8
     end
     self.nav.CanvasSize=offset(0,math.max(0,y-8))
 end
+
 function Window:AddCategory(name)
     if self.categoryMap[name] then return self.categoryMap[name] end
     local g={name=name,tabs={},w=self}
