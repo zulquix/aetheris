@@ -8,7 +8,7 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/2536691c76263e2cda2f558ab0770d0cb50f1c01/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/ff723012befc128cda0636b729b6318a2a0592a3/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -55,7 +55,6 @@ local Window = Library:CreateWindow({
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
     Combat = Window:AddTabGroup("Combat", "shield", "General"),
-    Rage = Window:AddTabGroup("Rage", "zap", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
@@ -64,10 +63,8 @@ local Tabs = {
 Tabs.Aimbot = Tabs.Combat:AddTab("Aimbot", "crosshair")
 Tabs.SilentAim = Tabs.Combat:AddTab("Silent aim", "target")
 Tabs.Triggerbot = Tabs.Combat:AddTab("Triggerbot", "zap")
-Tabs.Ragebot = Tabs.Rage:AddTab("Ragebot", "target")
-Tabs.AntiAim = Tabs.Rage:AddTab("Anti-aim", "crosshair")
-Tabs.RagePlayer = Tabs.Rage:AddTab("Player", "user")
-Tabs.Rage:SetFolded(true,true)
+Tabs.Ragebot = Tabs.Combat:AddTab("Ragebot", "target")
+Tabs.RagePlayer = Tabs.Combat:AddTab("Player", "user")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "sun")
 Tabs.Weapons = Tabs.Visuals:AddTab("Weapons", "crosshair")
@@ -560,9 +557,12 @@ local function createRagePlayer(window,tabs)
     local safety=playerPage:AddRightSection("Safety","shield")
     c.SpectatorWarning=safety:AddToggle("RageSpectatorWarning",{Text="Spectator warning",Default=false})
     c.ModeratorDetection=safety:AddToggle("RageModeratorDetection",{Text="Moderator detection",Default=false,Tooltip="Checks public staff roles in the experience creator's group. Alerts repeat for five seconds."})
-    local anti=tabs.AntiAim:AddLeftSection("Anti aim","crosshair")
+    local anti=tabs.Ragebot:AddLeftSection("Anti aim","crosshair")
+    runtime.sections={Queue=queue,AntiAim=anti}
     c.AntiAim=anti:AddToggle("RageAntiAim",{Text="Anti aim",Default=false})
     c.FakePosition=anti:AddKeybind("RageFakePositionKey",{Text="Fake position",Mode="Toggle",ShowInTray=true,TrayText="Fake position",Tooltip="Assign a key to toggle fake position. Server replication can limit the effect."})
+    c.FakeVisualizer=anti:AddToggle("RageFakePositionVisualizer",{Text="Fake position visualizer",Default=false,Tooltip="Shows the requested fake position. Other clients may see a server-corrected position."})
+    c.FakeColor=anti:AddColorPicker("RageFakePositionColor",{Text="Visualizer color",Default=Color3.fromRGB(175,160,255)})
     local function connect(signal,fn)
         local connection=signal:Connect(fn)
         table.insert(runtime.events,connection)
@@ -855,6 +855,58 @@ local function createRagePlayer(window,tabs)
         self.flyState.velocity.VectorVelocity=vector*c.FlySpeed.Value
     end
     c.Fly:OnChanged(function(enabled) if not enabled then runtime:StopFly() end end)
+    function runtime:ClearGhost()
+        if self.ghost then self.ghost:Destroy() self.ghost=nil self.ghostCharacter=nil end
+    end
+    function runtime:UpdateGhost(character,frame)
+        if not c.FakeVisualizer.Value or not character then self:ClearGhost() return end
+        if self.ghost and self.ghostCharacter~=character then self:ClearGhost() end
+        if not self.ghost then
+            local archivable=character.Archivable
+            character.Archivable=true
+            local ok,clone=pcall(character.Clone,character)
+            character.Archivable=archivable
+            if not ok or not clone then return end
+            clone.Name="AetherisFakePosition"
+            for _,object in ipairs(clone:GetDescendants()) do
+                if object:IsA("LuaSourceContainer") or object:IsA("Sound") or object:IsA("BillboardGui")
+                    or object:IsA("SurfaceGui") or object:IsA("Highlight") then
+                    object:Destroy()
+                elseif object:IsA("BasePart") then
+                    object.Anchored=true
+                    object.CanCollide=false
+                    object.CanTouch=false
+                    object.CanQuery=false
+                    object.LocalTransparencyModifier=0
+                    object.Transparency=math.max(object.Transparency,.65)
+                    object.Material=Enum.Material.ForceField
+                    object.Color=c.FakeColor.Value
+                elseif object:IsA("Humanoid") then
+                    object.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None
+                end
+            end
+            local highlight=Instance.new("Highlight")
+            highlight.Name="FakePositionOutline"
+            highlight.Adornee=clone
+            highlight.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+            highlight.FillTransparency=.8
+            highlight.OutlineTransparency=.15
+            highlight.FillColor=c.FakeColor.Value
+            highlight.OutlineColor=c.FakeColor.Value
+            highlight.Parent=clone
+            clone.Parent=workspace.CurrentCamera or workspace
+            self.ghost,self.ghostCharacter=clone,character
+        end
+        self.ghost:PivotTo(frame)
+    end
+    c.FakeVisualizer:OnChanged(function(enabled) if not enabled then runtime:ClearGhost() end end)
+    c.FakeColor:OnChanged(function()
+        if not runtime.ghost then return end
+        for _,object in ipairs(runtime.ghost:GetDescendants()) do
+            if object:IsA("BasePart") then object.Color=c.FakeColor.Value
+            elseif object:IsA("Highlight") then object.FillColor=c.FakeColor.Value object.OutlineColor=c.FakeColor.Value end
+        end
+    end)
     function runtime:RestorePosition()
         local pending=self.fakePending
         if not pending then return end
@@ -865,7 +917,7 @@ local function createRagePlayer(window,tabs)
             pending.root.AssemblyAngularVelocity=pending.angular
         end
     end
-    c.AntiAim:OnChanged(function(enabled) if not enabled then runtime:RestorePosition() end end)
+    c.AntiAim:OnChanged(function(enabled) if not enabled then runtime:RestorePosition() runtime:ClearGhost() end end)
     local groupId=game.CreatorType==Enum.CreatorType.Group and game.CreatorId or nil
     local groupService=game:GetService("GroupService")
     function runtime:StaffRole(name)
@@ -922,6 +974,7 @@ local function createRagePlayer(window,tabs)
         if fighter==boundFighter and entity==boundEntity then return end
         restore(runtime.entityPatches)
         runtime:RestorePosition()
+        runtime:ClearGhost()
         runtime:StopFly()
         boundFighter,boundEntity,lastSpectators=fighter,entity,nil
         if not entity then return end
@@ -990,9 +1043,12 @@ local function createRagePlayer(window,tabs)
             runtime:RestorePosition()
             runtime.fakePending={root=root,character=character,frame=root.CFrame,
                 linear=root.AssemblyLinearVelocity,angular=root.AssemblyAngularVelocity}
-            root.CFrame=root.CFrame*CFrame.new(8,0,0)
-        elseif runtime.fakePending then
+            local fakeFrame=root.CFrame*CFrame.new(8,0,0)
+            runtime:UpdateGhost(character,fakeFrame)
+            root.CFrame=fakeFrame
+        else
             runtime:RestorePosition()
+            runtime:ClearGhost()
         end
     end)
     function runtime:Destroy()
@@ -1002,6 +1058,7 @@ local function createRagePlayer(window,tabs)
         table.clear(self.events)
         run:UnbindFromRenderStep(renderName)
         self:RestorePosition()
+        self:ClearGhost()
         self:StopFly()
         self:RestoreSmoke()
         cancelOwnedQueue()
@@ -2229,6 +2286,432 @@ Session:AddButton({
     ConfirmText = "Unload",
     Callback = function() Window:Unload() end,
 })
+
+local function createWeaponFeatures(window,tabs)
+    local r={alive=true,events={},states={},patches={},revision=0,transient={},world={},lastTick=0}
+    local c={}
+    r.controls=c
+    local function call(fn,...)
+        local identity=type(getthreadidentity)=="function" and getthreadidentity() or nil
+        local out=table.pack(pcall(fn,...))
+        if identity and type(setthreadidentity)=="function" then setthreadidentity(identity) end
+        if not out[1] then error(out[2],0) end
+        return table.unpack(out,2,out.n)
+    end
+    local function load(instance) if instance then local ok,v=pcall(require,instance) if ok then return v end end end
+    local ps=me.PlayerScripts
+    local rs=game:GetService("ReplicatedStorage")
+    local mechanics=load(ps.Controllers:FindFirstChild("MechanicsController"))
+    local duelController=load(ps.Controllers:FindFirstChild("DuelController"))
+    local itemLibrary=load(rs.Modules:FindFirstChild("ItemLibrary"))
+    local duelLibrary=load(rs.Modules:FindFirstChild("DuelLibrary"))
+    local trajectoryClass=load(ps.Modules:FindFirstChild("TrajectoryVisual"))
+    local lighting=game:GetService("Lighting")
+    local function connect(signal,fn) local connection=signal:Connect(fn) table.insert(r.events,connection) return connection end
+    local function patch(target,key,make,bag)
+        if not target or type(target[key])~="function" then return end
+        local previous,original=rawget(target,key),target[key]
+        local wrapper=make(function(...) return call(original,...) end)
+        target[key]=wrapper
+        table.insert(bag or r.patches,function() if rawget(target,key)==wrapper then target[key]=previous end end)
+    end
+    local function restore(bag) for i=#bag,1,-1 do pcall(bag[i]) end table.clear(bag) end
+    local gun=tabs.Aimbot:AddRightSection("Gun mods","crosshair")
+    c.InfiniteAmmo=gun:AddToggle("WeaponInfiniteAmmo",{Text="Infinite ammo",Default=false,Save=false,Tooltip="Unavailable. Magazine ammunition is controlled by the server."})
+    c.InfiniteAmmo:SetDisabled(true)
+    c.InfiniteAmmo:OnChanged(function(on)
+        if on then c.InfiniteAmmo:SetValue(false) window:Notify("Infinite ammo unavailable","The client cannot grant server-owned magazine ammunition.",4) end
+    end)
+    c.NoRecoil=gun:AddToggle("WeaponNoRecoil",{Text="No recoil",Default=false})
+    c.NoSpread=gun:AddToggle("WeaponNoSpread",{Text="No spread",Default=false})
+    c.RapidFire=gun:AddToggle("WeaponRapidFire",{Text="Rapid fire",Default=false,Tooltip="Changes the local firing interval. The server may enforce its weapon rate."})
+    c.FireRate=gun:AddSlider("WeaponFireRate",{Text="Fire rate",Min=1,Max=50,Default=25,Suffix=" shots/s"})
+    c.AutoReload=gun:AddToggle("WeaponAutoReload",{Text="Auto reload",Default=false})
+    c.FullAuto=gun:AddToggle("WeaponFullAuto",{Text="Force full auto",Default=false})
+    c.InstantScope=gun:AddToggle("WeaponInstantScope",{Text="Instant scope",Default=false})
+    c.AimSpeed=gun:AddToggle("WeaponAimSpeed",{Text="Aim speed mod",Default=false})
+    c.AimSpeedValue=gun:AddSlider("WeaponAimSpeedValue",{Text="Aim speed",Min=50,Max=500,Default=300,Suffix="%"})
+    local melee=tabs.Aimbot:AddRightSection("Melee mods","activity")
+    c.NoMeleeCooldown=melee:AddToggle("WeaponNoMeleeCooldown",{Text="No melee cooldown",Default=false})
+    c.Dash=melee:AddToggle("WeaponDashCooldown",{Text="Dash cooldown",Default=false})
+    c.DashMultiplier=melee:AddSlider("WeaponDashMultiplier",{Text="Cooldown multiplier",Min=0,Max=1,Default=.25,Rounding=2})
+    c.InstantGrenade=melee:AddToggle("WeaponInstantGrenade",{Text="Instant grenade explode",Default=false,Tooltip="Requests a 0.01-second remaining grenade fuse. Server validation may reject the request."})
+    c.InfiniteJumps=melee:AddToggle("WeaponInfiniteDoubleJumps",{Text="Infinite double jumps",Default=false})
+    local bullets=tabs.Weapons:AddLeftSection("Bullet visuals","crosshair")
+    c.Tracers=bullets:AddToggle("BulletTracers",{Text="Bullet tracers",Default=false})
+    c.TracerLife=bullets:AddSlider("BulletTracerLifetime",{Text="Lifetime",Min=.5,Max=5,Default=1.5,Rounding=1,Suffix="s"})
+    c.TracerWidth=bullets:AddSlider("BulletTracerWidth",{Text="Width",Min=.01,Max=.3,Default=.05,Rounding=2})
+    c.TracerColor=bullets:AddColorPicker("BulletTracerColor",{Text="Tracer color",Default=Color3.new(1,1,1)})
+    c.HitMarkers=bullets:AddToggle("BulletHitMarkers",{Text="Bullet hit markers",Default=false})
+    c.HitNotification=bullets:AddToggle("BulletHitNotification",{Text="Hit notification",Default=false})
+    c.Trajectory=bullets:AddToggle("GrenadeTrajectory",{Text="Grenade trajectory",Default=false})
+    c.TrajectoryTime=bullets:AddSlider("GrenadeTrajectoryTime",{Text="Max time",Min=2,Max=10,Default=5,Rounding=1,Suffix="s"})
+    local light=tabs.World:AddLeftSection("Lighting","sun")
+    c.Fullbright=light:AddToggle("WorldFullbright",{Text="Fullbright",Default=false})
+    c.Ambient=light:AddToggle("WorldAmbient",{Text="Custom ambient",Default=false})
+    c.AmbientColor=light:AddColorPicker("WorldAmbientColor",{Text="Ambient color",Default=Color3.fromRGB(160,160,180)})
+    c.Exposure=light:AddToggle("WorldExposure",{Text="Custom exposure",Default=false})
+    c.ExposureValue=light:AddSlider("WorldExposureValue",{Text="Exposure",Min=-3,Max=3,Default=0,Rounding=1})
+    c.Time=light:AddToggle("WorldTime",{Text="Custom time",Default=false})
+    c.TimeValue=light:AddSlider("WorldTimeValue",{Text="Time of day",Min=0,Max=24,Default=14,Rounding=1})
+    local atmosphere=tabs.World:AddRightSection("Atmosphere","layers")
+    c.NoFog=atmosphere:AddToggle("WorldNoFog",{Text="No fog",Default=false})
+    c.NoAtmosphere=atmosphere:AddToggle("WorldNoAtmosphere",{Text="No atmosphere",Default=false})
+    c.NoBloom=atmosphere:AddToggle("WorldNoBloom",{Text="No bloom",Default=false})
+    c.NoSunRays=atmosphere:AddToggle("WorldNoSunRays",{Text="No sun rays",Default=false})
+    c.NoDOF=atmosphere:AddToggle("WorldNoDOF",{Text="No depth of field",Default=false})
+    c.NoBlur=atmosphere:AddToggle("WorldNoBlur",{Text="No blur",Default=false})
+    local grade=tabs.World:AddRightSection("Color grading","palette")
+    c.Grade=grade:AddToggle("WorldColorGrade",{Text="Color grading",Default=false})
+    c.Tint=grade:AddColorPicker("WorldTint",{Text="Tint",Default=Color3.new(1,1,1)})
+    c.Saturation=grade:AddSlider("WorldSaturation",{Text="Saturation",Min=-1,Max=1,Default=0,Rounding=2})
+    c.Contrast=grade:AddSlider("WorldContrast",{Text="Contrast",Min=-1,Max=1,Default=0,Rounding=2})
+    local mapNames,weaponNames={"Any"},{}
+    for name in pairs(duelLibrary and duelLibrary.Maps or {}) do if type(name)=="string" then table.insert(mapNames,name) end end
+    table.sort(mapNames,function(a,b) if a==b then return false elseif a=="Any" then return true elseif b=="Any" then return false end return a<b end)
+    for name in pairs(itemLibrary and itemLibrary.Items or {}) do if type(name)=="string" then table.insert(weaponNames,name) end end
+    table.sort(weaponNames)
+    local queue=window.PlayerRuntime.sections.Queue
+    c.AutoPickMap=queue:AddToggle("AutoPickMap",{Text="Auto pick map",Default=false})
+    c.PickMap=queue:AddDropdown("AutoPickMapChoice",{Text="Preferred map",Values=mapNames,Default="Any",Tooltip="Chooses this map when offered, with an available-map fallback."})
+    local bans=tabs.RagePlayer:AddRightSection("Auto ban","close")
+    local banMaps={}
+    for _,name in ipairs(mapNames) do if name~="Any" then table.insert(banMaps,name) end end
+    c.AutoBan=bans:AddToggle("AutoBan",{Text="Auto ban",Default=false})
+    c.BanMaps=bans:AddDropdown("AutoBanMaps",{Text="Maps",Values=banMaps,Multi=true,Default={}})
+    c.BanWeapons=bans:AddDropdown("AutoBanWeapons",{Text="Weapons",Values=weaponNames,Multi=true,Default={}})
+    local visualFolder=Instance.new("Folder")
+    visualFolder.Name="AetherisBulletVisuals"
+    visualFolder.Parent=workspace
+    r.visualFolder=visualFolder
+    local marker=Instance.new("Frame")
+    marker.Name="AetherisBulletHitMarker"
+    marker.AnchorPoint=Vector2.new(.5,.5)
+    marker.Position=UDim2.fromScale(.5,.5)
+    marker.Size=UDim2.fromOffset(18,18)
+    marker.BackgroundTransparency=1
+    marker.Visible=false
+    marker.ZIndex=20
+    marker.Parent=window.gui
+    for _,angle in ipairs({45,-45}) do
+        local line=Instance.new("Frame")
+        line.AnchorPoint=Vector2.new(.5,.5)
+        line.Position=UDim2.fromScale(.5,.5)
+        line.Size=UDim2.fromOffset(17,2)
+        line.Rotation=angle
+        line.BorderSizePixel=0
+        line.ZIndex=20
+        line.BackgroundColor3=Color3.new(1,1,1)
+        line.Parent=marker
+    end
+    function r:Line(startPosition,endPosition)
+        if not self.alive or (endPosition-startPosition).Magnitude<.01 then return end
+        local part=Instance.new("Part")
+        part.Name="Tracer"
+        part.Size=Vector3.one*.05
+        part.CFrame=CFrame.new(startPosition)
+        part.Anchored=true
+        part.CanCollide=false part.CanTouch=false part.CanQuery=false
+        part.Transparency=1
+        part.Parent=visualFolder
+        local a=Instance.new("Attachment") a.Parent=part
+        local b=Instance.new("Attachment") b.Position=endPosition-startPosition b.Parent=part
+        local beam=Instance.new("Beam")
+        beam.Attachment0=a beam.Attachment1=b
+        beam.Width0=c.TracerWidth.Value beam.Width1=c.TracerWidth.Value
+        beam.FaceCamera=true beam.LightEmission=1
+        beam.Color=ColorSequence.new(c.TracerColor.Value)
+        beam.Parent=part
+        table.insert(self.transient,{object=part,expires=os.clock()+c.TracerLife.Value})
+        if #self.transient>180 then table.remove(self.transient,1).object:Destroy() end
+        return part
+    end
+    function r:ConfirmedHit()
+        if c.HitMarkers.Value then self.hitUntil=os.clock()+.2 end
+        if c.HitNotification.Value and os.clock()-(self.lastHitNotice or 0)>.18 then
+            self.lastHitNotice=os.clock()
+            window:Notify("Hit","Hit confirmed.",1.2)
+        end
+    end
+    function r:BuildInfo(base)
+        local active=c.NoRecoil.Value or c.NoSpread.Value or c.RapidFire.Value or c.FullAuto.Value
+            or c.InstantScope.Value or c.AimSpeed.Value or c.NoMeleeCooldown.Value or c.Dash.Value
+        if not active then return base end
+        local info=table.clone(base)
+        local gunType=type(base.ShootCooldown)=="number"
+        if gunType then
+            if c.NoRecoil.Value then
+                info.ShootRecoil=0
+                for _,key in ipairs({"ShootCameraDisplacementRecoil","ShootCameraDisplacementRecoilWhileAiming"}) do
+                    if typeof(base[key])=="Vector2" then info[key]=Vector2.zero
+                    elseif typeof(base[key])=="Vector3" then info[key]=Vector3.zero
+                    elseif type(base[key])=="number" then info[key]=0 end
+                end
+            end
+            if c.NoSpread.Value then
+                for _,key in ipairs({"ShootSpread","ShootSpreadPerVelocityUnit","ShootSpreadPerVelocityLimit","QuickShotSpread","AimSpreadMultiplier"}) do info[key]=0 end
+            end
+            if c.RapidFire.Value then
+                info.ShootCooldown=math.min(base.ShootCooldown,1/c.FireRate.Value)
+                if type(base.BurstCooldown)=="number" then info.BurstCooldown=math.min(base.BurstCooldown,1/c.FireRate.Value) end
+            end
+            if c.FullAuto.Value then
+                info.InputSpammingEnabled=type(base.InputSpammingEnabled)=="table" and table.clone(base.InputSpammingEnabled) or {}
+                info.InputSpammingEnabled.StartShooting=0
+            end
+            if c.InstantScope.Value then info.AimSpeed=1000
+            elseif c.AimSpeed.Value then info.AimSpeed=(base.AimSpeed or 1)*c.AimSpeedValue.Value/100 end
+        end
+        if c.NoMeleeCooldown.Value and type(base.AttackCooldown)=="number" then
+            info.AttackCooldown=.01
+            if type(base.HeavyAttackCooldown)=="number" then info.HeavyAttackCooldown=.01 end
+            if type(base.BurstCooldown)=="number" then info.BurstCooldown=.01 end
+        end
+        if c.Dash.Value then
+            for key,value in pairs(base) do
+                if type(key)=="string" and type(value)=="number" and key:lower():find("dash",1,true) and key:lower():find("cooldown",1,true) then info[key]=value*c.DashMultiplier.Value end
+            end
+        end
+        return info
+    end
+    function r:UpdateInfo(state)
+        if state.revision==self.revision then return end
+        if state.item.Info~=state.original and state.item.Info~=state.modified then state.original=state.item.Info end
+        local info=self:BuildInfo(state.original)
+        state.modified=info~=state.original and info or nil
+        state.item.Info=info
+        state.revision=self.revision
+        if c.NoMeleeCooldown.Value and type(info.AttackCooldown)=="number" then state.item._attack_cooldown=0 end
+    end
+    function r:UnbindItem(item,state)
+        restore(state.patches)
+        if item.Info==state.modified then item.Info=state.original end
+        self.states[item]=nil
+    end
+    function r:BindItem(item)
+        if self.states[item] or type(item.Info)~="table" then return end
+        local state={item=item,original=item.Info,patches={},revision=-1}
+        self.states[item]=state
+        patch(item,"_Recoil",function(original)
+            return function(self,...)
+                if r.alive and c.NoRecoil.Value and type(state.original.ShootCooldown)=="number" then return end
+                return original(self,...)
+            end
+        end,state.patches)
+        patch(item,"_Tracers",function(original)
+            return function(self,data,...)
+                if r.alive and c.Tracers.Value and type(data)=="table" and self.ViewModel and type(self.ViewModel.GetMuzzlePosition)=="function" then
+                    local origin=call(self.ViewModel.GetMuzzlePosition,self.ViewModel)
+                    if typeof(origin)=="Vector3" then
+                        for i,hit in ipairs(data.RaycastResults or {}) do
+                            if i>16 then break end
+                            if typeof(hit.Position)=="Vector3" then r:Line(hit.StartPosition or origin,hit.Position) end
+                        end
+                    end
+                end
+                return original(self,data,...)
+            end
+        end,state.patches)
+        patch(item,"_FinishThrow",function(original)
+            return function(self,...)
+                local out=table.pack(original(self,...))
+                if r.alive and c.InstantGrenade.Value and self.Name=="Grenade" and out[1]~=nil then out[2]=.01 end
+                return table.unpack(out,1,out.n)
+            end
+        end,state.patches)
+        self:UpdateInfo(state)
+    end
+    for _,control in ipairs({c.NoRecoil,c.NoSpread,c.RapidFire,c.FireRate,c.FullAuto,c.InstantScope,c.AimSpeed,c.AimSpeedValue,c.NoMeleeCooldown,c.Dash,c.DashMultiplier}) do
+        control:OnChanged(function() r.revision+=1 for _,state in pairs(r.states) do r:UpdateInfo(state) end end)
+    end
+    patch(mechanics,"DoubleJumpRequest",function(original)
+        return function(self,...)
+            if r.alive and c.InfiniteJumps.Value and self.LocalFighter and not call(self.LocalFighter.IsGrounded,self.LocalFighter) then
+                if os.clock()-(r.lastJump or 0)>.12 then r.lastJump=os.clock() return call(self.DoubleJump,self) end
+                return
+            end
+            return original(self,...)
+        end
+    end)
+    function r:ClearTrajectory()
+        if self.trajectory then pcall(call,self.trajectory.Destroy,self.trajectory) self.trajectory=nil end
+    end
+    function r:UpdateTrajectory(item,fighter)
+        local info=item and item.Info
+        if not c.Trajectory.Value or not fighter or not fighter.Entity or not fighter.Entity.RootPart
+            or not info or type(info.ThrowForceMax)~="number"
+            or type(item._GetThrowCameraCFrame)~="function" or not trajectoryClass then self:ClearTrajectory() return end
+        local whitelist=call(fighter.GetRaycastWhitelist,fighter,true)
+        local frame=call(item._GetThrowCameraCFrame,item,whitelist,nil,true)
+        if typeof(frame)~="CFrame" then return end
+        if not self.trajectory then self.trajectory=call(trajectoryClass.new,64) end
+        local charge=item._is_throwing and math.clamp((tick()-item._is_throwing)/(info.ThrowMaxChargeTime or 1),0,1) or 1
+        local minimum,maximum=info.ThrowForceMin or info.ThrowForceMax,info.ThrowForceMax
+        local gravity=info.ThrowGravity or 1
+        if item._throw_type=="Lob" then
+            minimum,maximum=info.LobForceMin or minimum,info.LobForceMax or maximum
+            gravity=info.LobGravity or gravity
+        end
+        local lifetime=c.TrajectoryTime.Value
+        local fuse=item._cook_detonate_delay and item._is_throwing and item._is_throwing+item._cook_detonate_delay-tick() or info.DetonateDelay
+        if fuse then lifetime=math.min(lifetime,math.max(.01,fuse)) end
+        if c.InstantGrenade.Value and item.Name=="Grenade" then lifetime=.01 end
+        call(self.trajectory.Update,self.trajectory,frame.Position,frame.LookVector*(minimum+(maximum-minimum)*charge),
+            workspace.Gravity*.5*gravity,lifetime/63,whitelist,lifetime)
+    end
+    c.Trajectory:OnChanged(function(enabled) if not enabled then r:ClearTrajectory() end end)
+    c.Tracers:OnChanged(function(enabled)
+        if not enabled then for _,entry in ipairs(r.transient) do entry.object:Destroy() end table.clear(r.transient) end
+    end)
+    local function same(a,b)
+        if type(a)=="number" and type(b)=="number" then return math.abs(a-b)<.0001 end
+        if typeof(a)=="Color3" and typeof(b)=="Color3" then return math.abs(a.R-b.R)+math.abs(a.G-b.G)+math.abs(a.B-b.B)<.0001 end
+        return a==b
+    end
+    function r:RestoreWorldEntry(object,key,entry)
+        if entry.connection then entry.connection:Disconnect() end
+        pcall(function() if same(object[key],entry.last) then object[key]=entry.original end end)
+    end
+    function r:SyncWorld()
+        local wanted={}
+        local function want(object,key,value)
+            wanted[object]=wanted[object] or {}
+            wanted[object][key]=value
+        end
+        if c.Fullbright.Value then want(lighting,"Brightness",3) want(lighting,"Ambient",Color3.new(1,1,1)) want(lighting,"OutdoorAmbient",Color3.new(1,1,1)) end
+        if c.Ambient.Value then want(lighting,"Ambient",c.AmbientColor.Value) want(lighting,"OutdoorAmbient",c.AmbientColor.Value) end
+        if c.Exposure.Value then want(lighting,"ExposureCompensation",c.ExposureValue.Value) end
+        if c.Time.Value then want(lighting,"ClockTime",c.TimeValue.Value%24) end
+        if c.NoFog.Value then want(lighting,"FogStart",0) want(lighting,"FogEnd",1000000) end
+        for _,object in ipairs(lighting:GetDescendants()) do
+            if object:IsA("Atmosphere") and c.NoAtmosphere.Value then want(object,"Density",0) want(object,"Haze",0)
+            elseif object:IsA("BloomEffect") and c.NoBloom.Value
+                or object:IsA("SunRaysEffect") and c.NoSunRays.Value
+                or object:IsA("DepthOfFieldEffect") and c.NoDOF.Value
+                or object:IsA("BlurEffect") and c.NoBlur.Value then want(object,"Enabled",false) end
+        end
+        for object,properties in pairs(self.world) do
+            for key,entry in pairs(properties) do
+                if not wanted[object] or wanted[object][key]==nil then self:RestoreWorldEntry(object,key,entry) properties[key]=nil end
+            end
+            if next(properties)==nil then self.world[object]=nil end
+        end
+        for object,properties in pairs(wanted) do
+            self.world[object]=self.world[object] or {}
+            for key,value in pairs(properties) do
+                local entry=self.world[object][key]
+                if not entry then
+                    entry={original=object[key],last=object[key]}
+                    self.world[object][key]=entry
+                    entry.connection=object:GetPropertyChangedSignal(key):Connect(function()
+                        local current=object[key]
+                        if not same(current,entry.last) then entry.original=current end
+                    end)
+                end
+                entry.last=value
+                if not same(object[key],value) then object[key]=value end
+                entry.last=object[key]
+            end
+        end
+        if c.Grade.Value then
+            if not self.grade then self.grade=Instance.new("ColorCorrectionEffect") self.grade.Name="AetherisWorldGrade" self.grade.Parent=lighting end
+            self.grade.Enabled=true self.grade.TintColor=c.Tint.Value self.grade.Saturation=c.Saturation.Value self.grade.Contrast=c.Contrast.Value
+        elseif self.grade then self.grade.Enabled=false end
+    end
+    for _,control in ipairs({c.Fullbright,c.Ambient,c.AmbientColor,c.Exposure,c.ExposureValue,c.Time,c.TimeValue,c.NoFog,c.NoAtmosphere,c.NoBloom,c.NoSunRays,c.NoDOF,c.NoBlur,c.Grade,c.Tint,c.Saturation,c.Contrast}) do
+        control:OnChanged(function() r:SyncWorld() end)
+    end
+    function r:ChooseVote(options,kind,mode)
+        local available={}
+        for _,option in ipairs(options) do if not option.IsBanned then available[option.Name]=true end end
+        local banning=tostring(mode):lower():find("ban",1,true)~=nil
+        if banning and c.AutoBan.Value then
+            local preferred=kind=="Weapons" and c.BanWeapons.Value or c.BanMaps.Value
+            for _,name in ipairs(preferred) do if available[name] then return name end end
+        elseif not banning and kind=="Maps" and c.AutoPickMap.Value then
+            if c.PickMap.Value~="Any" and available[c.PickMap.Value] then return c.PickMap.Value end
+            for _,option in ipairs(options) do
+                if available[option.Name] and not (c.AutoBan.Value and table.find(c.BanMaps.Value,option.Name)) then return option.Name end
+            end
+        end
+    end
+    local voteRemote=rs.Remotes:FindFirstChild("Duels") and rs.Remotes.Duels:FindFirstChild("Vote")
+    function r:UpdateVoting()
+        if not (c.AutoBan.Value or c.AutoPickMap.Value) or not duelController or not voteRemote then self.voteSignature=nil return end
+        local duel=call(duelController.GetDuel,duelController,me)
+        if not duel or not call(duel.GetDueler,duel,me) then self.voteSignature=nil return end
+        local options=call(duel.Get,duel,"VoteOptions")
+        if type(options)~="table" or #options==0 then self.voteSignature=nil return end
+        local kind=call(duel.Get,duel,"VoteOptionsType")
+        local mode=call(duel.Get,duel,"VoteSelectionMode")
+        local choice=self:ChooseVote(options,kind,mode)
+        if not choice then return end
+        local parts={tostring(duel),tostring(kind),tostring(mode)}
+        for _,option in ipairs(options) do table.insert(parts,tostring(option.Name)..":"..tostring(option.IsBanned)) end
+        local signature=table.concat(parts,"|")
+        if signature==self.voteSignature then return end
+        self.voteSignature=signature
+        voteRemote:FireServer(choice)
+    end
+    local boundFighter
+    local function syncFighter(fighter)
+        if boundFighter==fighter then return end
+        restore(r.fighterPatches or {})
+        r.fighterPatches={}
+        boundFighter=fighter
+        if fighter then patch(fighter,"_DamageNumberEffect",function(original)
+            return function(self,...)
+                local out=table.pack(original(self,...))
+                if r.alive then r:ConfirmedHit() end
+                return table.unpack(out,1,out.n)
+            end
+        end,r.fighterPatches) end
+    end
+    connect(run.Heartbeat,function()
+        if not r.alive then return end
+        local now=os.clock()
+        marker.Visible=c.HitMarkers.Value and now<(r.hitUntil or 0)
+        for i=#r.transient,1,-1 do if now>=r.transient[i].expires then r.transient[i].object:Destroy() table.remove(r.transient,i) end end
+        if now-r.lastTick<.12 then return end
+        r.lastTick=now
+        local fighter=fighterController and fighterController.LocalFighter
+        syncFighter(fighter)
+        local present={}
+        for _,item in pairs(fighter and fighter.Items or {}) do present[item]=true r:BindItem(item) end
+        for item,state in pairs(r.states) do
+            if not present[item] then r:UnbindItem(item,state) else r:UpdateInfo(state) end
+        end
+        local item=fighter and fighter.EquippedItem
+        if c.AutoReload.Value and item and item.Info.ReloadType and now-(r.lastReload or 0)>.5 then
+            local ammo=call(item.Get,item,"Ammo")
+            if type(ammo)=="number" and ammo<=0 then
+                r.lastReload=now
+                task.spawn(function() pcall(call,item.SimulateInputFromGameplayMechanic,item,"StartReloading") end)
+            end
+        end
+        r:UpdateTrajectory(item,fighter)
+        if now-(r.lastWorldTick or 0)>.3 then r.lastWorldTick=now r:SyncWorld() r:UpdateVoting() end
+    end)
+    function r:Destroy()
+        if not self.alive then return end
+        self.alive=false
+        for _,connection in ipairs(self.events) do connection:Disconnect() end
+        table.clear(self.events)
+        for item,state in pairs(self.states) do self:UnbindItem(item,state) end
+        restore(self.patches) restore(self.fighterPatches or {})
+        self:ClearTrajectory()
+        for object,properties in pairs(self.world) do for key,entry in pairs(properties) do self:RestoreWorldEntry(object,key,entry) end end
+        table.clear(self.world)
+        if self.grade then self.grade:Destroy() end
+        visualFolder:Destroy() marker:Destroy()
+        table.clear(self.transient)
+    end
+    window.gui.Destroying:Once(function() r:Destroy() end)
+    return r
+end
+
+local weaponFeatures = createWeaponFeatures(Window,Tabs)
+Window.WeaponFeatures = weaponFeatures
 
 Tabs.Profiles:BuildProfiles()
 Window:LoadAutoloadConfig()
