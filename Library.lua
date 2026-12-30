@@ -960,42 +960,59 @@ local function bindKey(i)
 end
 -- Floating keybind tray. Rows follow assigned keys and the same state as their controls.
 local function trayRow(w,action)
-    local row=frame(w.keyList,0,0,U(1,-2,0,25),0,hex("111111"),2)
-    local key=label(row,"",2,0,25,25,13,ink,"Bold","Center")
-    local name=label(row,action,31,0,U(1,-68,1,0),0,13,dim)
-    local state=right(label(row,"",0,0,28,25,12,muted,"SemiBold","Right"),7,0)
+    local row=frame(w.keyList,0,0,U(1,-2,0,32),0)
+    row.Name="KeybindRow"
+    local dot=frame(row,1,13,6,6,muted,3)
+    dot.Name="Status"
+    local name=label(row,action,17,0,U(1,-79,1,0),0,14,muted,"Medium")
+    name.Name="FeatureName"
+    local cap=right(frame(row,0,0,42,24,hex("15161A"),6),0,4)
+    cap.Name="Keycap"
+    local rim=stroke(cap,hex("303136"),.25)
+    local text=label(cap,"",0,0,U(1,0,1,0),0,13,muted,"SemiBold","Center")
+    text.Name="Key"
+    local keyWidth,lastBinding,lastState
     local function update(binding,on)
-        local text=keyName(binding)
-        local width=math.clamp(6+6*#text,43,77)
-        key.Size=offset(width,25)
-        key.Text=text
-        name.Position=offset(width+6,0)
-        name.Size=U(1,-width-43,1,0)
-        state.Text=on and "On" or "Off"
-        state.TextColor3=on and white or muted
-        name.TextColor3=on and ink or dim
+        if lastBinding==binding and lastState==on then return end
+        lastBinding,lastState=binding,on
+        local value=keyName(binding)
+        keyWidth=math.clamp(18+7*#value,34,100)
+        cap.Size=offset(keyWidth,24)
+        text.Text=value
+        name.Size=U(1,-keyWidth-31,1,0)
+        local color=on and white or muted
+        w:animate(name,{TextColor3=color},.18)
+        w:animate(text,{TextColor3=color},.18)
+        w:animate(dot,{BackgroundColor3=color},.18)
+        w:animate(cap,{BackgroundColor3=on and hex("25262C") or hex("15161A")},.18)
+        w:animate(rim,{Color=on and hex("55565D") or hex("303136")},.18)
     end
-    return {node=row,update=update}
+    return {node=row,update=update,width=function()
+        return math.max(name.TextBounds.X,#action*7)+(keyWidth or 42)+51
+    end}
 end
 function Window:layoutKeys()
-    local y=0
-    local function place(row,visible)
-        row.node.Visible=visible
-        if visible then
-            row.node.Position=offset(0,y)
-            y+=28
-        end
-    end
+    local y,width=0,248
     for _,binding in self.binds do
-        if binding.trayRow then
-            place(binding.trayRow,binding.Value~=nil and binding.Value~=self.key and binding.Mode~="Always")
+        local row=binding.trayRow
+        if row then
+            local visible=binding.Value~=nil and binding.Value~=self.key and binding.Mode~="Always"
+            row.node.Visible=visible
+            if visible then
+                row.node.Position=offset(0,y)
+                y+=34
+                width=math.max(width,row.width())
+            end
         end
     end
     local empty=y==0
     self.emptyKeys.Visible=empty
     self.keyList.Visible=not empty
-    local height=empty and 24 or math.min(y,math.max(28,self.host.AbsoluteSize.Y-70))
-    self.keys.Size=offset(194,38+height)
+    local availableWidth=self.host.AbsoluteSize.X>0 and math.max(180,self.host.AbsoluteSize.X-28) or 360
+    width=math.min(math.clamp(math.ceil(width),248,360),availableWidth)
+    local availableHeight=self.host.AbsoluteSize.Y>0 and math.max(34,self.host.AbsoluteSize.Y-116) or y
+    local height=empty and 34 or math.min(y,availableHeight)
+    self:animate(self.keys,{Size=offset(width,54+height)},.18)
     self.keyList.CanvasSize=offset(0,y)
     self.keys.Visible=self.showKeys
 end
@@ -1148,19 +1165,21 @@ local function createFooter(w,main,o)
 end
 
 local function createKeyTray(w,enabled)
-    w.keys=frame(w.host,0,0,194,38)
+    w.keys=frame(w.host,0,0,248,88)
     w.keys.Name="KeybindTray"
     w.keys.AnchorPoint=V(0,.5)
     w.keys.Position=U(0,14,.5,0)
     w.keys.ZIndex=2
     w.keys.MouseEnter:Connect(function() w:updateCursor() end)
-    overlayGlow(w.keys,radius.popup)
-    local faceplate=frame(w.keys,0,0,U(1,0,1,0),0,base,radius.popup)
-    stroke(faceplate,hex("343434"),.15)
-    icon(w,faceplate,"zap",12,8,16,ink)
-    label(faceplate,"Keybinds",35,0,147,32,14,ink,"SemiBold")
-    w.keyList=scroll(faceplate,5,33,U(1,-8,1,-37))
-    w.emptyKeys=label(faceplate,"No binds active",12,32,170,26,13,muted)
+    local faceplate=frame(w.keys,0,0,U(1,0,1,0),0,base,10)
+    faceplate.Name="Panel"
+    stroke(faceplate,hex("303137"),.25)
+    icon(w,faceplate,"keyboard",14,13,18,ink)
+    label(faceplate,"Keybinds",42,0,U(1,-56,0,42),0,15,ink,"SemiBold")
+    frame(faceplate,14,41,U(1,-28,0,1),0,hex("292A30"))
+    w.keyList=scroll(faceplate,14,48,U(1,-28,1,-58))
+    w.emptyKeys=label(faceplate,"No keybinds assigned.",15,45,U(1,-30,0,34),0,14,muted)
+    w.emptyKeys.Name="EmptyState"
     w.showKeys=enabled
     w:layoutKeys()
 end
