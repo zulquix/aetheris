@@ -8,7 +8,7 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/15a411a162bf30bc438fc9c2699624b186b112ad/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/c93346d835c25364461326c55c27c3c13b1efe92/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -55,7 +55,7 @@ local Window = Library:CreateWindow({
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
     Combat = Window:AddTabGroup("Combat", "shield", "General"),
-    Visuals = Window:AddTab("Visuals", "eye", "General"),
+    Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
@@ -63,6 +63,9 @@ local Tabs = {
 Tabs.Aimbot = Tabs.Combat:AddTab("Aimbot", "crosshair")
 Tabs.SilentAim = Tabs.Combat:AddTab("Silent aim", "target")
 Tabs.Triggerbot = Tabs.Combat:AddTab("Triggerbot", "zap")
+Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
+Tabs.World = Tabs.Visuals:AddTab("World", "sun")
+Tabs.Visuals:SetFolded(true,true)
 
 Tabs.Home:BuildHome()
 
@@ -152,7 +155,7 @@ local triggerInterval = TriggerTiming:AddSlider("TriggerInterval", {
     Tooltip = "Minimum time between clicks while the crosshair remains on a target.",
 })
 
-local Crosshair = Tabs.Visuals:AddLeftSection("Crosshair", "target")
+local Crosshair = Tabs.Player:AddLeftSection("Crosshair", "target")
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
 local style = Crosshair:AddDropdown("CrosshairStyle", {
@@ -762,7 +765,7 @@ Background:AddSlider("Dim", {
     Callback = function(value) Window:SetDim(value / 100) end,
 })
 
-local World = Tabs.Visuals:AddRightSection("World", "sun")
+local World = Tabs.World:AddLeftSection("World", "sun")
 local Lighting = game:GetService("Lighting")
 local originalShadows = Lighting.GlobalShadows
 
