@@ -8,7 +8,7 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/refs/heads/main/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/329b6fdda90d096191e763c7564ea6b14f9af48d/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -57,6 +57,7 @@ local Tabs = {
     Aimbot = Window:AddTab("Aimbot", "crosshair", "General"),
     SilentAim = Window:AddTab("Silent aim", "target", "General"),
     Triggerbot = Window:AddTab("Triggerbot", "zap", "General"),
+    Visuals = Window:AddTab("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
@@ -149,7 +150,7 @@ local triggerInterval = TriggerTiming:AddSlider("TriggerInterval", {
     Tooltip = "Minimum time between clicks while the crosshair remains on a target.",
 })
 
-local Crosshair = Tabs.Aimbot:AddRightSection("Crosshair", "target")
+local Crosshair = Tabs.Visuals:AddLeftSection("Crosshair", "target")
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
 local style = Crosshair:AddDropdown("CrosshairStyle", {
@@ -759,10 +760,11 @@ Background:AddSlider("Dim", {
     Callback = function(value) Window:SetDim(value / 100) end,
 })
 
+local World = Tabs.Visuals:AddRightSection("World", "sun")
 local Lighting = game:GetService("Lighting")
 local originalShadows = Lighting.GlobalShadows
 
-local Shadows = Background:AddToggle("DisableShadows", {
+local Shadows = World:AddToggle("DisableShadows", {
     Text = "Disable shadows",
     Save = false,
     Keybind = { Mode = "Toggle", ShowInTray = true },
