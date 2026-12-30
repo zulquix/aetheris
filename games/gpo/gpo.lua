@@ -1,3 +1,8 @@
+local GPO_WORLD_PLACE_ID = 3978370137
+local GPO_LOBBY_PLACE_ID = 1730877806
+assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
+    "Aetheris GPO: join the GPO lobby or game world before running this script.")
+
 local url = "https://raw.githubusercontent.com/zulquix/aetheris/2162f4ed1c12425f0f1a7c218fb1c538e5f14eee/Library.lua"
 
 local function supportsExample(source)
@@ -1462,12 +1467,9 @@ local function createPeliFarm(options, tracker)
         if (previous-goal).Magnitude>3 then return end
         return points
     end
-    function farm:PlanRoute(chest, token)
+    function farm:GroundPlan(from, goals, params, token)
         local _,root,humanoid = self:Character()
-        local base = self:ChestBase(chest)
-        if not root or not base then return end
-        local from,params=root.Position,self:Query(chest)
-        local goals=self:Approaches(chest,from,params)
+        if not root then return end
         for _,goal in ipairs(goals) do
             local direct=self:GroundRoute(from,goal,params)
             if direct then return direct,params,{} end
@@ -1483,29 +1485,178 @@ local function createPeliFarm(options, tracker)
             if ok and self:Active(token) and path.Status==Enum.PathStatus.Success then
                 valid=true
                 local lift=self:StandingHeight(humanoid,root)
-                local jumpNext=false
                 for _,waypoint in ipairs(path:GetWaypoints()) do
                     local target=waypoint.Position+Vector3.new(0,lift+.15,0)
-                    local action=jumpNext and "Jump" or waypoint.Label=="Climb" and "Climb" or nil
-                    jumpNext=waypoint.Action==Enum.PathWaypointAction.Jump
-                    if action then
-                        table.insert(points,target)
-                        actions[#points]=action
-                    else
-                        local segment=self:GroundRoute(points[#points],target,params)
-                        if not segment then valid=false;break end
-                        for j=2,#segment do table.insert(points,segment[j]) end
-                    end
+                    table.insert(points,target)
+                    actions[#points]=waypoint.Action==Enum.PathWaypointAction.Jump and "Jump"
+                        or waypoint.Label=="Climb" and "Climb" or "Walk"
                 end
-                if valid then
-                    local finish=self:GroundRoute(points[#points],goals[i],params)
-                    if not finish then valid=false
-                    else for j=2,#finish do table.insert(points,finish[j]) end end
+                if (points[#points]-goals[i]).Magnitude>2 then
+                    table.insert(points,goals[i])
+                    actions[#points]="Walk"
                 end
             end
             path:Destroy();self.path=nil
             if valid then return points,params,actions end
         end
+    end
+    function farm:Stamina()
+        local stats=game:GetService("ReplicatedStorage"):FindFirstChild("Stats"..me.Name)
+        local value=stats and stats:FindFirstChild("Stamina")
+        if value and value:IsA("ValueBase") then
+            local maximum
+            pcall(function() maximum=tonumber(value.MaxValue) end)
+            return tonumber(value.Value),maximum
+        end
+    end
+    function farm:StaminaCost()
+        local _,maximum=self:Stamina()
+        return math.max(1,(maximum or 100)*.1+1)
+    end
+    function farm:StaminaRemote()
+        local events=game:GetService("ReplicatedStorage"):FindFirstChild("Events")
+        local remote=events and events:FindFirstChild("takestam")
+        return remote and remote:IsA("RemoteEvent") and remote or nil
+    end
+    function farm:ConsumeStepStamina(root)
+        local remote=self:StaminaRemote()
+        local stamina=self:Stamina()
+        if not remote then return false,"Stamina remote unavailable" end
+        if not stamina or stamina<self:StaminaCost()+2 then return false,"Not enough stamina" end
+        local currentFrame=root.CFrame
+        local ok=pcall(function() remote:FireServer(0.525,"dash",currentFrame) end)
+        if not ok then return false,"Stamina request failed" end
+        return true
+    end
+    function farm:PlanPillar(chest, from, params, token)
+        local base=self:ChestBase(chest)
+        local _,root,humanoid=self:Character()
+        if not base or not root or not self:StaminaRemote() then return end
+        local standing=self:StandingHeight(humanoid,root)
+        local goals=self:Approaches(chest,from,params)
+        if #goals==0 then return end
+        local directions={}
+        local toward=Vector3.new(from.X-base.Position.X,0,from.Z-base.Position.Z)
+        local angle=math.atan2(toward.Z,toward.X)
+        for i=0,7 do
+            local t=angle+i*math.pi/4
+            table.insert(directions,Vector3.new(math.cos(t),0,math.sin(t)))
+        end
+        local checked,seen=0,{}
+        for _,side in ipairs(directions) do
+            for _,radius in ipairs({8,16,28,44}) do
+                if not self:Active(token) then return end
+                local probe=base.Position+side*radius-Vector3.new(0,6,0)
+                local wall=workspace:Raycast(probe,-side*(radius+2),params)
+                if not wall or math.abs(wall.Normal.Y)>.35 then continue end
+                local normal=Vector3.new(wall.Normal.X,0,wall.Normal.Z).Unit
+                local outside=wall.Position+normal*5
+                local floor=workspace:Raycast(outside+Vector3.new(0,1,0),Vector3.new(0,-160,0),params)
+                if not floor or floor.Normal.Y<.55 then continue end
+                local foot=Vector3.new(outside.X,floor.Position.Y+standing+.15,outside.Z)
+                local topY=base.Position.Y+standing+.35
+                local height=topY-foot.Y
+                if height<5 or height>120 then continue end
+                local id=math.round(foot.X)..":"..math.round(foot.Y)..":"..math.round(foot.Z)
+                if seen[id] then continue end
+                seen[id]=true
+                checked+=1
+                if checked>8 then return end
+                local route,_,actions=self:GroundPlan(from,{foot},params,token)
+                if not route then continue end
+                local steps=math.ceil(height/1.25)
+                local climbPoints={}
+                local nextStaminaY,staminaCalls=foot.Y,0
+                local previous=route[#route]
+                local valid=true
+                for step=1,steps do
+                    local y=foot.Y+height*step/steps
+                    local near=Vector3.new(outside.X,math.max(floor.Position.Y+.6,y-standing-2),outside.Z)
+                    local contact=workspace:Raycast(near,-normal*8,params)
+                    if not contact or math.abs(contact.Normal.Y)>.45 then valid=false;break end
+                    local point=Vector3.new(contact.Position.X,y,contact.Position.Z)+normal*5
+                    if (point-previous).Magnitude>3 or not self:ClearSegment(previous,point,params) then
+                        valid=false;break
+                    end
+                    local spend=y>=nextStaminaY
+                    if spend then staminaCalls+=1;nextStaminaY=y+12 end
+                    table.insert(climbPoints,{point=point,wall=contact.Position,normal=normal,spend=spend})
+                    previous=point
+                end
+                if not valid or #climbPoints==0 then continue end
+                local required=staminaCalls*self:StaminaCost()+5
+                local _,maximum=self:Stamina()
+                if maximum and required>maximum then continue end
+                local roofPoint=Vector3.new(wall.Position.X,topY,wall.Position.Z)-normal*2.2
+                if not self:ClearSegment(previous,roofPoint,params) then continue end
+                local finish,_,finishActions=self:GroundPlan(roofPoint,goals,params,token)
+                if not finish then continue end
+                actions=actions or {}
+                local startIndex=#route+1
+                for _,step in ipairs(climbPoints) do
+                    table.insert(route,step.point)
+                    actions[#route]={kind="PillarStep",normal=step.normal,required=required,spendStamina=step.spend,
+                        first=#route==startIndex,minimumWallY=floor.Position.Y+.6}
+                end
+                local edge=previous
+                local mantleSteps=math.max(1,math.ceil((roofPoint-edge).Magnitude/1.25))
+                for i=1,mantleSteps do
+                    table.insert(route,edge:Lerp(roofPoint,i/mantleSteps))
+                    actions[#route]={kind="PillarStep",normal=normal,mantle=true}
+                end
+                for i=2,#finish do
+                    table.insert(route,finish[i])
+                    if finishActions and finishActions[i] then actions[#route]=finishActions[i] end
+                end
+                return route,params,actions
+            end
+        end
+    end
+    function farm:PlanRoute(chest, token)
+        local _,root=self:Character()
+        if not root or not self:ChestBase(chest) then return end
+        local from,params=root.Position,self:Query(chest)
+        local goals=self:Approaches(chest,from,params)
+        local route,_,actions=self:GroundPlan(from,goals,params,token)
+        if route then return route,params,actions end
+        return self:PlanPillar(chest,from,params,token)
+    end
+    function farm:PillarStep(goal, action, params, token)
+        local character,root,humanoid=self:Character()
+        if not root then return false,"Character unavailable" end
+        if action.first then
+            self:SetStatus("Waiting for climbing stamina")
+            local deadline=os.clock()+25
+            repeat
+                if not self:Active(token) then return false,"Cancelled" end
+                local stamina=self:Stamina()
+                if stamina and stamina>=action.required then break end
+                if not self:Pause(.2,token) then return false,"Cancelled" end
+            until os.clock()>=deadline
+            if not self:Stamina() or self:Stamina()<action.required then return false,"Not enough climbing stamina" end
+        end
+        if not self:Active(token) or (root.Position-goal).Magnitude>4 then
+            return false,"Climbing position changed"
+        end
+        if not self:ClearSegment(root.Position,goal,params) then return false,"Climbing route blocked" end
+        if not action.mantle then
+            local standing=self:StandingHeight(humanoid,root)
+            local probe=Vector3.new(goal.X,math.max(action.minimumWallY,goal.Y-standing-2),goal.Z)
+            local contact=workspace:Raycast(probe,-action.normal*8,params)
+            if not contact then return false,"Lost pillar contact" end
+            if action.spendStamina then
+                local ok,reason=self:ConsumeStepStamina(root)
+                if not ok then return false,reason end
+            end
+        end
+        self:SetStatus("Climbing pillar in short steps")
+        local target=CFrame.new(goal)*root.CFrame.Rotation
+        root.CFrame=target
+        root.AssemblyLinearVelocity=Vector3.zero
+        if not self:Pause(.1,token) then return false,"Cancelled" end
+        if me.Character~=character or humanoid.Health<=0 then return false,"Character changed" end
+        if (root.Position-goal).Magnitude>4 then return false,"Climbing movement interrupted" end
+        return true
     end
     function farm:ReleaseMovement()
         if self.tween then self.tween:Cancel();self.tween:Destroy();self.tween=nil end
@@ -1531,7 +1682,10 @@ local function createPeliFarm(options, tracker)
                 self:ReleaseMovement();return false,"Cancelled"
             end
             local goal=points[i]
-            if actions[i] then
+            if type(actions[i])=="table" and actions[i].kind=="PillarStep" then
+                local ok,reason=self:PillarStep(goal,actions[i],params,token)
+                if not ok then self:ReleaseMovement();return false,reason end
+            elseif actions[i] then
                 humanoid.AutoRotate=self.originalAutoRotate
                 humanoid:MoveTo(goal)
                 if actions[i]=="Jump" then humanoid.Jump=true end
@@ -1661,7 +1815,8 @@ local function createPeliFarm(options, tracker)
         if type(queue)~="function" or type(readfile)~="function" or type(writefile)~="function"
             or type(isfolder)~="function" or type(makefolder)~="function" then return false end
         local id=HttpService:GenerateGUID(false)
-        local payload={id=id,expires=os.time()+300,job=game.JobId,radius=options.Range.Value,visited=self.visited}
+        local payload={id=id,expires=os.time()+300,job=game.JobId,radius=options.Range.Value,
+            serverHop=options.ServerHop.Value,visited=self.visited}
         self.ticketId=id
         local ok=pcall(function()
             if not isfolder("Aetheris") then makefolder("Aetheris") end
@@ -1685,7 +1840,7 @@ local function createPeliFarm(options, tracker)
         local fetch=request or http_request or (http and http.request) or (syn and syn.request)
         local cursor,servers=nil,{}
         for page=1,4 do
-            local url=("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true"):format(game.PlaceId)
+            local url=("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true"):format(GPO_WORLD_PLACE_ID)
             if cursor then url..="&cursor="..HttpService:UrlEncode(cursor) end
             local ok,data=pcall(function()
                 local body
@@ -1728,7 +1883,7 @@ local function createPeliFarm(options, tracker)
         self:SetStatus("Joining another server")
         Window:Notify("Peli Farm",resumed and "No chests left. Server hopping; farm will resume."
             or "No chests left. Server hopping. Run the script again after joining.")
-        local ok=pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId,server.id,me) end)
+        local ok=pcall(function() TeleportService:TeleportToPlaceInstance(GPO_WORLD_PLACE_ID,server.id,me) end)
         if not ok then self.teleportError="Teleport failed" end
         local deadline=os.clock()+15
         while self:Active(token) and not self.teleportError and os.clock()<deadline do task.wait(.2) end
@@ -1738,6 +1893,27 @@ local function createPeliFarm(options, tracker)
         return false
     end
     function farm:Run(token)
+        if game.PlaceId==GPO_LOBBY_PLACE_ID then
+            self:SetStatus("Joining GPO world")
+            if not self:QueueResume() then
+                Window:Notify("Peli Farm","Run this script in the GPO world; this runtime cannot resume from the lobby.")
+                options.Enabled:SetValue(false)
+                return
+            end
+            self.teleportError=nil
+            self.teleporting=true
+            local ok=pcall(function() TeleportService:Teleport(GPO_WORLD_PLACE_ID,me) end)
+            if ok then
+                local deadline=os.clock()+15
+                while self:Active(token) and not self.teleportError and os.clock()<deadline do task.wait(.2) end
+            end
+            self.teleporting=false;self:ClearTicket()
+            if self:Active(token) then
+                Window:Notify("Peli Farm","Could not enter the GPO world. Retry from the menu.")
+                options.Enabled:SetValue(false)
+            end
+            return
+        end
         while self:Active(token) do
             local _,root=self:Character()
             if not root then
@@ -2005,7 +2181,7 @@ if type(resume) == "table" and resume.expires and resume.expires >= os.time() th
     getgenv().AetherisGPOPeliResume = nil
     peliFarm.visited = type(resume.visited) == "table" and resume.visited or {}
     farmOptions.Range:SetValue(tonumber(resume.radius) or 1000)
-    farmOptions.ServerHop:SetValue(true)
+    farmOptions.ServerHop:SetValue(resume.serverHop==true)
     task.defer(function() if not Window.dead then farmOptions.Enabled:SetValue(true) end end)
 end
 
