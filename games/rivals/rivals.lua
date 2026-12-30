@@ -130,6 +130,10 @@ local triggerActivation = Trigger:AddKeybind("TriggerKey", {
 local triggerTeamCheck = Trigger:AddToggle("TriggerTeamCheck", {
     Text = "Team check", Default = true,
 })
+local triggerVisibility = Trigger:AddToggle("TriggerVisibility", {
+    Text = "Visibility check", Default = true,
+    Tooltip = "Only trigger when the target is unobstructed.",
+})
 local triggerPart = Trigger:AddDropdown("TriggerHitPart", {
     Text = "Hit part", Values = { "Any", "Head", "Torso" }, Default = "Any",
 })
@@ -548,13 +552,30 @@ end
 local triggerRay = RaycastParams.new()
 triggerRay.FilterType = Enum.RaycastFilterType.Exclude
 triggerRay.IgnoreWater = true
+local triggerTargetRay = RaycastParams.new()
+triggerTargetRay.FilterType = Enum.RaycastFilterType.Include
+triggerTargetRay.IgnoreWater = true
 local function findTriggerTarget(camera, character)
-    triggerRay.FilterDescendantsInstances = {character,camera}
+    local roster = players:GetPlayers()
+    local params = triggerRay
+    if triggerVisibility.Value then
+        triggerRay.FilterDescendantsInstances = {character,camera}
+    else
+        -- With visibility disabled, test characters under the crosshair while
+        -- ignoring world geometry. Team, health, range and part checks still apply.
+        local characters = {}
+        for _,other in ipairs(roster) do
+            if other ~= me and other.Character then table.insert(characters,other.Character) end
+        end
+        if #characters == 0 then return end
+        triggerTargetRay.FilterDescendantsInstances = characters
+        params = triggerTargetRay
+    end
     local center = camera.ViewportSize*.5
     local unitRay = camera:ViewportPointToRay(center.X,center.Y)
-    local hit = workspace:Raycast(unitRay.Origin,unitRay.Direction*triggerRange.Value,triggerRay)
+    local hit = workspace:Raycast(unitRay.Origin,unitRay.Direction*triggerRange.Value,params)
     if not hit or not triggerPartMatches(hit.Instance,triggerPart.Value) then return end
-    for _,other in ipairs(players:GetPlayers()) do
+    for _,other in ipairs(roster) do
         local targetCharacter = other.Character
         if targetCharacter and hit.Instance:IsDescendantOf(targetCharacter)
             and targetAllowed(other,triggerTeamCheck.Value) then
