@@ -8,11 +8,11 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/88e0daf6f486ac9be5491a455c751f8bf2f481ba/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/689f04bc960ffde48e6219e9194944af602536c0/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
-    for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig", "AddTabGroup" }) do
+    for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig", "AddTabGroup", "AttachPanel", "CreateIcon" }) do
         if not source:find(":" .. name .. "(", 1, true) then return false end
     end
     return source:find("function Window:syncStrip(", 1, true) ~= nil
@@ -178,11 +178,11 @@ local triggerRange = Trigger:AddSlider("TriggerRange", {
     Text = "Range", Min = 25, Max = 2000, Default = 1000, Suffix = " studs",
 })
 local triggerDelay = TriggerTiming:AddSlider("TriggerDelay", {
-    Text = "Reaction delay", Min = 0, Max = 500, Default = 100, Suffix = " ms",
+    Text = "Reaction delay", Min = 0, Max = 500, Default = 0, Suffix = " ms",
     Tooltip = "Time the crosshair must stay on the same target before firing.",
 })
 local triggerInterval = TriggerTiming:AddSlider("TriggerInterval", {
-    Text = "Fire interval", Min = 50, Max = 1000, Default = 150, Suffix = " ms",
+    Text = "Fire interval", Min = 50, Max = 1000, Default = 50, Suffix = " ms",
     Tooltip = "Minimum time between clicks while the crosshair remains on a target.",
 })
 
@@ -512,14 +512,19 @@ local function createPlayerESP(options,environment)
     local renderer = { entries = {}, dead = false }
     local clock = environment.Clock or os.clock
     local textService = game:GetService("TextService")
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "AetherisPlayerESP"
-    gui.ScreenInsets = Enum.ScreenInsets.None
-    gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
-    gui.ResetOnSpawn = false
-    gui.DisplayOrder = Window.gui.DisplayOrder-2
-    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    gui.Parent = Window.gui.Parent
+    local gui
+    if environment.OverlayParent then
+        gui=Instance.new("Frame")
+        gui.BackgroundTransparency=1;gui.Size=UDim2.fromScale(1,1)
+        gui.BorderSizePixel=0;gui.ZIndex=4;gui.Parent=environment.OverlayParent
+    else
+        gui=Instance.new("ScreenGui")
+        gui.ScreenInsets=Enum.ScreenInsets.None
+        gui.SafeAreaCompatibility=Enum.SafeAreaCompatibility.None
+        gui.ResetOnSpawn=false;gui.DisplayOrder=Window.gui.DisplayOrder-2
+        gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling;gui.Parent=Window.gui.Parent
+    end
+    gui.Name="AetherisPlayerESP"
     local highlights = Instance.new("Folder")
     highlights.Name = "AetherisESPHighlights"
     highlights.Parent = environment.HighlightParent or workspace
@@ -867,11 +872,18 @@ local function createPlayerESP(options,environment)
             end
             if options.Chams.Value then
                 if not e.highlight then
-                    local h=Instance.new("Highlight")
-                    h.Name="PlayerESP";h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop;h.Parent=highlights;e.highlight=h
+                    local h
+                    if environment.CreateHighlight then
+                        h=environment.CreateHighlight(character)
+                    else
+                        h=Instance.new("Highlight")
+                        h.Name="PlayerESP";h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop;h.Parent=highlights
+                    end
+                    e.highlight=h
                 end
                 e.highlight.Adornee=character;e.highlight.FillColor=tint;e.highlight.OutlineColor=tint
                 e.highlight.FillTransparency=1-options.ChamsOpacity.Value/100;e.highlight.OutlineTransparency=.15
+                if environment.UpdateHighlight then environment.UpdateHighlight(e.highlight) end
             else removeHighlight(e) end
         end
     end
@@ -882,6 +894,330 @@ local function createPlayerESP(options,environment)
     end
     return renderer
 end
+-- The preview uses the same ESP renderer with a viewport projection adapter.
+-- No preview objects, poses or health values are applied to the real character.
+local function createESPPreview(window,page,options,environment)
+    environment=environment or {}
+    local preview={dead=false,events={},generation=0,yaw=-.24,targetYaw=-.24,
+        pitch=0,targetPitch=0,zoom=1,targetZoom=1,distance=24,teammate=false,offscreen=false}
+    local U,V=UDim2.fromOffset,Vector2.new
+    local function make(class,parent,props)
+        local node=Instance.new(class)
+        for key,value in pairs(props or {}) do node[key]=value end
+        node.Parent=parent
+        return node
+    end
+    local function round(node,radius)
+        return make("UICorner",node,{CornerRadius=UDim.new(0,radius)})
+    end
+    local function outline(node,color,alpha)
+        return make("UIStroke",node,{Color=color,Transparency=alpha or 0})
+    end
+    local function text(parent,name,value,size,color)
+        return make("TextLabel",parent,{Name=name,Text=value,TextSize=size,
+            TextColor3=color or Color3.fromRGB(235,235,235),BackgroundTransparency=1,
+            FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.Medium),
+            TextTruncate=Enum.TextTruncate.AtEnd,BorderSizePixel=0})
+    end
+    local function watch(signal,callback)
+        local connection=signal:Connect(callback)
+        table.insert(preview.events,connection)
+        return connection
+    end
+    local panel=make("CanvasGroup",nil,{Name="ESPPreview",BackgroundColor3=Color3.fromRGB(4,4,4),
+        BorderSizePixel=0,Size=UDim2.new(0,300,1,0),Active=true})
+    preview.Panel=panel
+    round(panel,14);outline(panel,Color3.fromRGB(54,54,54),.2)
+    local background=make("Frame",panel,{Name="Background",Size=UDim2.fromScale(1,1),
+        BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),ZIndex=0})
+    round(background,14)
+    make("UIGradient",background,{Rotation=90,Color=ColorSequence.new(Color3.fromRGB(7,7,7),Color3.fromRGB(3,3,3))})
+    local header=make("Frame",panel,{Name="Header",BackgroundTransparency=1,Size=UDim2.new(1,0,0,58)})
+    local tile=make("Frame",header,{BackgroundColor3=Color3.fromRGB(22,22,22),Position=U(16,15),Size=U(29,29),BorderSizePixel=0})
+    round(tile,7);outline(tile,Color3.fromRGB(60,60,60),.4)
+    local eye=window:CreateIcon(tile,"eye",21,Color3.fromRGB(227,227,227))
+    eye.Position=U(4,4)
+    local title=text(header,"Title","ESP Preview",16)
+    title.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
+    title.TextXAlignment=Enum.TextXAlignment.Left;title.Position=U(56,12);title.Size=UDim2.new(1,-104,0,22)
+    local subtitle=text(header,"Subtitle","Your avatar  ·  R6",10,Color3.fromRGB(130,130,130))
+    subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.Position=U(57,34);subtitle.Size=UDim2.new(1,-100,0,14)
+    local reset=make("TextButton",header,{Name="Reset",Text="↺",TextSize=25,
+        FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json"),TextColor3=Color3.fromRGB(203,203,203),
+        BackgroundColor3=Color3.fromRGB(32,32,32),BackgroundTransparency=1,
+        Position=UDim2.new(1,-45,0,15),Size=U(29,29),AutoButtonColor=false,BorderSizePixel=0})
+    reset.Text=""
+    round(reset,7)
+    local resetIcon=window:CreateIcon(reset,"rotate-ccw",19,Color3.fromRGB(203,203,203))
+    resetIcon.Position=U(5,5)
+    make("Frame",panel,{Name="Divider",Position=U(14,58),Size=UDim2.new(1,-28,0,1),
+        BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(39,39,39)})
+    local stage=make("Frame",panel,{Name="Stage",BackgroundTransparency=1,Position=U(12,66),
+        Size=UDim2.new(1,-24,1,-120),ClipsDescendants=true,BorderSizePixel=0})
+    preview.Stage=stage
+    local grid=make("Frame",stage,{Name="Grid",Size=UDim2.fromScale(1,1),BackgroundTransparency=1})
+    for i=1,10 do
+        make("Frame",grid,{BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(150,150,150),
+            BackgroundTransparency=.986,Position=UDim2.fromScale(i/11,0),Size=UDim2.new(0,1,1,0)})
+    end
+    for i=1,14 do
+        make("Frame",grid,{BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(150,150,150),
+            BackgroundTransparency=.975,Position=UDim2.fromScale(0,i/15),Size=UDim2.new(1,0,0,1)})
+    end
+    local glow=make("Frame",stage,{Name="StudioGlow",BackgroundColor3=Color3.new(1,1,1),
+        BackgroundTransparency=.982,BorderSizePixel=0,Position=UDim2.fromScale(.12,.15),Size=UDim2.fromScale(.76,.7)})
+    round(glow,100)
+    make("UIGradient",glow,{Rotation=90,Transparency=NumberSequence.new({
+        NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.45,.15),NumberSequenceKeypoint.new(1,1)})})
+    local shadow=make("Frame",stage,{Name="ContactShadow",BackgroundColor3=Color3.new(),
+        BackgroundTransparency=.48,BorderSizePixel=0,AnchorPoint=V(.5,.5),
+        Position=UDim2.fromScale(.5,.86),Size=UDim2.fromScale(.48,.035)})
+    round(shadow,100)
+    local function viewport(name,z)
+        return make("ViewportFrame",stage,{Name=name,BackgroundTransparency=1,BorderSizePixel=0,
+            Size=UDim2.fromScale(1,1),Ambient=Color3.fromRGB(169,173,181),
+            LightColor=Color3.fromRGB(255,248,236),LightDirection=Vector3.new(-.55,-.8,-.6),ZIndex=z})
+    end
+    local rimViewport=viewport("ChamsOutline",1)
+    local baseViewport=viewport("Avatar",2)
+    local fillViewport=viewport("ChamsFill",3)
+    rimViewport.Visible=false;fillViewport.Visible=false
+    preview.Viewport=baseViewport
+    local world=make("WorldModel",baseViewport,{Name="PreviewWorld"})
+    local camera=make("Camera",baseViewport,{Name="PreviewCamera",FieldOfView=38})
+    baseViewport.CurrentCamera=camera;rimViewport.CurrentCamera=camera;fillViewport.CurrentCamera=camera
+    local overlay=make("Frame",stage,{Name="ESPOverlay",BackgroundTransparency=1,
+        BorderSizePixel=0,Size=UDim2.fromScale(1,1),ZIndex=4})
+    local capture=make("TextButton",stage,{Name="OrbitInput",Text="",BackgroundTransparency=1,
+        Size=UDim2.fromScale(1,1),AutoButtonColor=false,Selectable=false,ZIndex=8,Active=true})
+    local status=text(stage,"Status","Loading your avatar…",12,Color3.fromRGB(165,165,165))
+    status.Position=UDim2.fromScale(0,.46);status.Size=UDim2.new(1,0,0,34);status.ZIndex=9
+    local footer=make("Frame",panel,{Name="Footer",BackgroundTransparency=1,
+        Position=UDim2.new(0,14,1,-43),Size=UDim2.new(1,-28,0,30)})
+    local hint=text(footer,"Hint","Drag to rotate  ·  Scroll to zoom",10,Color3.fromRGB(118,118,118))
+    hint.Position=U(0,0);hint.Size=UDim2.new(1,0,0,15)
+    local stateLabel=text(footer,"State","",10,Color3.fromRGB(152,152,152))
+    stateLabel.Position=U(0,16);stateLabel.Size=UDim2.new(1,0,0,14)
+    preview.StateLabel=stateLabel
+    local playerRemoving=Instance.new("BindableEvent")
+    local actor={Name=me.Name,DisplayName=me.DisplayName}
+    function actor:GetAttribute(name)
+        if name=="EnvironmentID" then return "AetherisPreview" end
+        if name=="TeamID" then return preview.teammate and "Observer" or "PreviewEnemy" end
+    end
+    local observer={}
+    local observerRoot={Position=Vector3.zero}
+    observer.Character={FindFirstChild=function(_,name) return name=="HumanoidRootPart" and observerRoot or nil end}
+    function observer:GetAttribute(name)
+        return name=="EnvironmentID" and "AetherisPreview" or name=="TeamID" and "Observer" or nil
+    end
+    local roster={PlayerRemoving=playerRemoving.Event,GetPlayers=function() return {actor} end}
+    local fighters={_player_to_fighter={[actor]={}}}
+    local projection={ViewportSize=V(276,400),CFrame=CFrame.identity}
+    function projection:WorldToViewportPoint(position)
+        local p=self.CFrame:PointToObjectSpace(position)
+        local depth=-p.Z
+        local focal=self.ViewportSize.Y/(2*math.tan(math.rad(camera.FieldOfView*.5)))
+        local x=self.ViewportSize.X*.5+p.X*focal/math.max(.001,depth)
+        local y=self.ViewportSize.Y*.5-p.Y*focal/math.max(.001,depth)
+        return Vector3.new(x,y,depth),depth>0 and x>=0 and y>=0 and x<=self.ViewportSize.X and y<=self.ViewportSize.Y
+    end
+    preview.Projection=projection
+    local function sanitize(model,silhouette)
+        for _,node in ipairs(model:GetDescendants()) do
+            if node:IsA("BaseScript") or node:IsA("ModuleScript") or node:IsA("Tool") or node:IsA("Sound")
+                or node:IsA("ParticleEmitter") or node:IsA("Trail") or node:IsA("Beam") then
+                node:Destroy()
+            elseif node:IsA("BasePart") then
+                node.Anchored=true;node.CanCollide=false;node.CanTouch=false;node.CanQuery=false
+                node.CastShadow=false
+                if silhouette then
+                    node.Color=Color3.new(1,1,1);node.Material=Enum.Material.SmoothPlastic
+                    node.Reflectance=0
+                    if node:IsA("MeshPart") then node.TextureID="" end
+                end
+            elseif silhouette and (node:IsA("Decal") or node:IsA("Texture") or node:IsA("SurfaceAppearance")
+                or node:IsA("Shirt") or node:IsA("Pants") or node:IsA("ShirtGraphic")) then
+                node:Destroy()
+            elseif silhouette and node:IsA("SpecialMesh") then node.TextureId="";node.VertexColor=Vector3.one end
+        end
+        local humanoid=model:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.DisplayDistanceType=Enum.HumanoidDisplayDistanceType.None
+            humanoid.AutoRotate=false
+        end
+    end
+    local function hideChams()
+        rimViewport.Visible=false;fillViewport.Visible=false
+    end
+    local function createHighlight()
+        local handle={}
+        function handle:Destroy() hideChams() end
+        return handle
+    end
+    local function updateHighlight(handle)
+        if not preview.rim or not preview.fill then hideChams() return end
+        rimViewport.Visible=true;fillViewport.Visible=true
+        fillViewport.ImageTransparency=handle.FillTransparency
+        rimViewport.ImageTransparency=handle.OutlineTransparency
+        if preview.chamsColor~=handle.FillColor then
+            preview.chamsColor=handle.FillColor
+            for _,model in ipairs({preview.rim,preview.fill}) do
+                for _,node in ipairs(model:GetDescendants()) do
+                    if node:IsA("BasePart") then node.Color=handle.FillColor end
+                end
+            end
+        end
+    end
+    local renderer=createPlayerESP(options,{Window=window,Players=roster,LocalPlayer=observer,
+        FighterController=fighters,Workspace={CurrentCamera=projection},OverlayParent=overlay,
+        HighlightParent=world,CreateHighlight=createHighlight,UpdateHighlight=updateHighlight})
+    preview.Renderer=renderer;preview.Actor=actor
+    function preview:IsVisible()
+        return not self.dead and not window.dead and window.gui.Enabled and window.visible
+            and not window.minimized and window.current==page
+    end
+    function preview:Reset()
+        self.targetYaw=-.24;self.targetPitch=0;self.targetZoom=1
+        self.offscreen=false;self.teammate=false;self.distance=24;self.healthRatio=nil;self.dragging=nil
+    end
+    function preview:Rotate(dx,dy)
+        self.targetYaw+=dx*.009
+        self.targetPitch=math.clamp(self.targetPitch+dy*.003,-.25,.25)
+    end
+    function preview:Zoom(delta)
+        self.targetZoom=math.clamp(self.targetZoom-delta*.09,.8,1.6)
+    end
+    function preview:LoadAvatar()
+        self.generation+=1
+        local generation=self.generation
+        status.Visible=true;status.Text="Loading your avatar…"
+        task.spawn(function()
+            local description
+            local ok,model=pcall(function()
+                if environment.AvatarFactory then return environment.AvatarFactory() end
+                local humanoid=me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+                description=humanoid and humanoid:GetAppliedDescription()
+                    or players:GetHumanoidDescriptionFromUserIdAsync(me.UserId)
+                return players:CreateHumanoidModelFromDescriptionAsync(description,Enum.HumanoidRigType.R6)
+            end)
+            if description then description:Destroy() end
+            if self.dead or generation~=self.generation then if ok and model then model:Destroy() end return end
+            if not ok or not model or not model:FindFirstChild("HumanoidRootPart") then
+                if ok and model then model:Destroy() end
+                status.Text="Avatar unavailable\nUse reset to retry";status.Visible=true
+                warn("Aetheris ESP preview: avatar could not be loaded.",model)
+                return
+            end
+            sanitize(model,false)
+            renderer:Clear()
+            if self.model then self.model:Destroy() end
+            if self.rim then self.rim:Destroy() end
+            if self.fill then self.fill:Destroy() end
+            model.Name="LocalPlayerR6"
+            model:PivotTo(CFrame.identity)
+            model.Parent=world
+            self.model=model;actor.Character=model
+            local bounds,size=model:GetBoundingBox()
+            self.center=bounds.Position;self.baseDistance=math.max(size.Y/(2*math.tan(math.rad(19)))*1.75,size.X*2.15)
+            self.rim=model:Clone();self.fill=model:Clone()
+            sanitize(self.rim,true);sanitize(self.fill,true)
+            self.rim.Parent=rimViewport;self.fill.Parent=fillViewport
+            self.rim:ScaleTo(model:GetScale()*1.014)
+            self.chamsColor=nil
+            status.Visible=false
+            self:Reset()
+        end)
+    end
+    function preview:Update(dt)
+        if self.dead then return end
+        if not self:IsVisible() then
+            self.dragging=nil
+            if self.active then renderer:Clear();hideChams() end
+            self.active=false
+            return
+        end
+        self.active=true
+        dt=math.clamp(dt or 1/60,0,.1)
+        local follow=window.navReducedMotion and 1 or 1-math.exp(-dt*15)
+        self.yaw+=(self.targetYaw-self.yaw)*follow
+        self.pitch+=(self.targetPitch-self.pitch)*follow
+        self.zoom+=(self.targetZoom-self.zoom)*follow
+        local effective=math.max(.01,window.scale.Scale*window.zoom.Scale)
+        projection.ViewportSize=stage.AbsoluteSize/effective
+        if self.model then
+            local idle=window.navReducedMotion and 0 or math.sin(os.clock()*1.25)*.025
+            local pose=CFrame.new(0,idle,0)*CFrame.Angles(self.pitch,self.yaw,0)
+            self.model:PivotTo(pose)
+            if options.Enabled.Value and options.Chams.Value then self.rim:PivotTo(pose);self.fill:PivotTo(pose) end
+            local center=self.center+Vector3.new(0,idle,0)
+            local shift=self.offscreen and self.baseDistance*1.5 or 0
+            camera.CFrame=CFrame.lookAt(center+Vector3.new(shift,.2,-self.baseDistance*self.zoom),center+Vector3.new(shift,0,0))
+            projection.CFrame=camera.CFrame
+            local root=self.model.HumanoidRootPart
+            observerRoot.Position=root.Position+Vector3.new(0,0,self.distance)
+            local humanoid=self.model:FindFirstChildOfClass("Humanoid")
+            local realHumanoid=me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+            humanoid.MaxHealth=realHumanoid and realHumanoid.MaxHealth or 100
+            humanoid.Health=self.healthRatio and humanoid.MaxHealth*self.healthRatio or (realHumanoid and realHumanoid.Health or humanoid.MaxHealth)
+            local fighter=fighterController and fighterController.LocalFighter
+            fighters._player_to_fighter[actor].EquippedItem=fighter and fighter.EquippedItem
+            renderer:Update(dt)
+        end
+        stateLabel.Text=not options.Enabled.Value and "ESP disabled"
+            or (self.teammate and options.TeamCheck.Value and "Hidden by team check")
+            or (self.distance>options.Range.Value and "Hidden by max distance") or "Previewing current settings"
+    end
+    watch(reset.Activated,function() preview:Reset();if not preview.model then preview:LoadAvatar() end end)
+    watch(reset.MouseEnter,function() window:animate(reset,{BackgroundTransparency=.15,Rotation=-20},.14) end)
+    watch(reset.MouseLeave,function() window:animate(reset,{BackgroundTransparency=1,Rotation=0},.2) end)
+    watch(capture.InputBegan,function(i)
+        if not preview:IsVisible() or window.blurred then return end
+        if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
+            preview.dragging={input=i,position=V(i.Position.X,i.Position.Y)}
+        end
+    end)
+    watch(capture.InputChanged,function(i)
+        if i.UserInputType==Enum.UserInputType.MouseWheel and preview:IsVisible() then preview:Zoom(i.Position.Z) end
+    end)
+    watch(input.InputChanged,function(i)
+        local drag=preview.dragging
+        if not drag or not preview:IsVisible() then return end
+        if i==drag.input or (drag.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement) then
+            local position=V(i.Position.X,i.Position.Y)
+            local delta=(position-drag.position)/math.max(.01,window.scale.Scale*window.zoom.Scale)
+            preview:Rotate(delta.X,delta.Y);drag.position=position
+        end
+    end)
+    watch(input.InputEnded,function(i)
+        if preview.dragging and (i==preview.dragging.input or i.UserInputType==Enum.UserInputType.MouseButton1) then preview.dragging=nil end
+    end)
+    watch(input.WindowFocusReleased,function() preview.dragging=nil end)
+    if not environment.AvatarFactory then
+        watch(me.CharacterAppearanceLoaded,function() preview:LoadAvatar() end)
+        watch(me.CharacterAdded,function(character)
+            local generation=preview.generation
+            task.spawn(function()
+                local humanoid=character:WaitForChild("Humanoid",10)
+                if humanoid and not preview.dead and generation==preview.generation then preview:LoadAvatar() end
+            end)
+        end)
+    end
+    function preview:Destroy()
+        if self.dead then return end
+        self.dead=true;self.generation+=1;self.dragging=nil
+        for _,event in ipairs(self.events) do event:Disconnect() end
+        table.clear(self.events)
+        if self.Dock then self.Dock:Destroy() end
+        renderer:Destroy();playerRemoving:Destroy();panel:Destroy()
+    end
+    preview.Dock=window:AttachPanel(panel,{Page=page,Width=300,MinWidth=240,Gap=14})
+    preview:LoadAvatar()
+    return preview
+end
+
+local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
+Window.ESPPreview=espPreview
 local espRenderer = createPlayerESP(espOptions)
 espOptions.Enabled:OnChanged(function(enabled) if not enabled then espRenderer:Clear() end end)
 espOptions.TeamCheck:OnChanged(function() espRenderer:Clear() end)
@@ -1069,6 +1405,7 @@ trigger:OnChanged(function(enabled)
 end)
 
 local function updateAim(dt)
+    espPreview:Update(dt)
     espRenderer:Update(dt)
     updateTrigger(os.clock())
     syncSilentAim()
@@ -1103,6 +1440,7 @@ Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     detachSilentAim()
     triggerTimer:Reset(true)
+    espPreview:Destroy()
     espRenderer:Destroy()
     reticle:Destroy()
     locked = nil
