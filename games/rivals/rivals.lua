@@ -215,6 +215,56 @@ local ray = RaycastParams.new()
 ray.FilterType = Enum.RaycastFilterType.Exclude
 ray.IgnoreWater = true
 local locked, lastCharacter, lastCamera
+-- RIVALS rebuilds its scripted camera from CameraController.Rotation every frame.
+-- Submit angular corrections through the same controller used by normal input.
+local cameraController
+do
+    local controllers = me.PlayerScripts:FindFirstChild("Controllers")
+    local module = controllers and controllers:FindFirstChild("CameraController")
+    local ok, result = pcall(function()
+        assert(module, "CameraController module not found")
+        return require(module)
+    end)
+    if ok and type(result) == "table"
+        and type(result.ApplyRotationDelta) == "function"
+        and type(result.GetRotationCFrame) == "function" then
+        cameraController = result
+    else
+        warn("Aetheris Rivals: camera controller unavailable; scripted-camera aim is disabled.", result)
+    end
+end
+
+local function rotationDelta(current, goal)
+    local pitch, yaw = current:ToOrientation()
+    local goalPitch, goalYaw = goal:ToOrientation()
+    -- Take the short path when yaw crosses -pi/pi.
+    return Vector2.new(goalPitch-pitch, (goalYaw-yaw+math.pi)%(2*math.pi)-math.pi)
+end
+
+local function applyAim(camera, goal, alpha)
+    if camera.CameraType == Enum.CameraType.Scriptable then
+        local controller = cameraController
+        if not controller or controller.IsFrozen then return false end
+        local subject = controller._current_subject
+        local state = controller.CameraState:GetPublicState()
+        if not subject or not subject.IsLocalPlayer
+            or (state ~= "FirstPerson" and state ~= "ThirdPerson"
+                and state ~= "ThirdPersonMirrored" and state ~= "ThirdPersonUnlockedMouse") then
+            return false
+        end
+        -- true means this delta is already in radians: ADS sensitivity and
+        -- inverted mouse settings must not rescale or reverse the correction.
+        controller:ApplyRotationDelta(rotationDelta(camera.CFrame,goal)*alpha, true)
+        return true
+    end
+    -- The lobby uses Roblox's Custom camera instead of the RIVALS controller.
+    if camera.CameraType == Enum.CameraType.Custom then
+        camera.CFrame = camera.CFrame:Lerp(goal,alpha)
+        return true
+    end
+    return false
+end
+
 local function candidate(camera, other, limit)
     if other == me or (me.Team and not me.Neutral and not other.Neutral and me.Team == other.Team) then return end
     local character = other.Character
@@ -285,15 +335,14 @@ local function updateAim(dt)
     if not target then return end
     local current = camera.CFrame
     local goal = CFrame.lookAt(current.Position,target)
-    local result = current:Lerp(goal,blend(smooth.Value,dt))
     if shake.Value then
         local t = os.clock()*9
-        result = result*CFrame.Angles(.003*math.noise(t,0),.003*math.noise(0,t),0)
+        goal = goal*CFrame.Angles(.003*math.noise(t,0),.003*math.noise(0,t),0)
     end
-    camera.CFrame = result
+    if not applyAim(camera,goal,blend(smooth.Value,dt)) then locked = nil end
 end
 local step = "AetherisRivals_"..game:GetService("HttpService"):GenerateGUID(false)
--- Apply the correction after the camera and scope controllers have updated.
+-- Measure the completed camera, then update the persistent rotation for the next frame.
 run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,updateAim)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
