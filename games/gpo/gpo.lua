@@ -97,6 +97,43 @@ do
     })
 end
 
+local function readIslandDestinations()
+    local destinations = {}
+    local compass = game:GetService("ReplicatedStorage"):FindFirstChild("CompassGuider")
+    if compass then
+        for _,entry in ipairs(compass:GetChildren()) do
+            if entry:IsA("Vector3Value") and entry.Name ~= "Santa" and entry.Name ~= "Traveling Merchant" then
+                destinations[entry.Name] = entry.Value
+            end
+        end
+    end
+    local islands = workspace:FindFirstChild("Islands")
+    if islands then
+        for _,island in ipairs(islands:GetChildren()) do
+            if not destinations[island.Name] then
+                if island:IsA("Model") then destinations[island.Name] = island:GetPivot().Position
+                elseif island:IsA("BasePart") then destinations[island.Name] = island.Position end
+            end
+        end
+    end
+    local names = {}
+    for name in pairs(destinations) do table.insert(names, name) end
+    table.sort(names)
+    return names, destinations
+end
+
+local islandOptions = {}
+do
+    local Islands = Tabs.World:AddRightSection("Island ESP", "navigation")
+    local names = readIslandDestinations()
+    islandOptions.Selected = Islands:AddDropdown("IslandDestination", {
+        Text = "Island", Values = names, AllowNull = true, Placeholder = "Select an island",
+    })
+    islandOptions.Enabled = Islands:AddToggle("IslandESP", {
+        Text = "Island ESP", Default = false,
+    })
+end
+
 local players = game:GetService("Players")
 local me = players.LocalPlayer
 local input = game:GetService("UserInputService")
@@ -1060,10 +1097,148 @@ local function createPeliChestESP(options)
     return renderer
 end
 
+local function createIslandESP(options)
+    local renderer = { dead = false, destinations = {}, nextRefresh = 0 }
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AetherisGPOIslandESP"
+    gui.ResetOnSpawn = false
+    gui.ScreenInsets = Enum.ScreenInsets.None
+    gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.DisplayOrder = Window.gui.DisplayOrder - 1
+    gui.Enabled = false
+    gui.Parent = Window.gui.Parent
+    renderer.gui = gui
+
+    local anchor = Instance.new("Frame")
+    anchor.Name = "Destination"
+    anchor.AnchorPoint = Vector2.new(.5, .5)
+    anchor.Size = UDim2.fromOffset(36, 36)
+    anchor.BackgroundTransparency = 1
+    anchor.Parent = gui
+    local arrow = Instance.new("Frame")
+    arrow.Name = "Arrow"
+    arrow.Size = UDim2.fromScale(1, 1)
+    arrow.BackgroundTransparency = 1
+    arrow.Parent = anchor
+    renderer.Arrow = arrow
+    renderer.Anchor = anchor
+
+    local function segment(from, to, thickness)
+        local frame = Instance.new("Frame")
+        frame.AnchorPoint = Vector2.new(.5, .5)
+        frame.BorderSizePixel = 0
+        local delta = to - from
+        frame.Position = UDim2.fromOffset((from.X + to.X) * .5, (from.Y + to.Y) * .5)
+        frame.Size = UDim2.fromOffset(delta.Magnitude, thickness)
+        frame.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+        frame.BackgroundColor3 = Window.Accent
+        frame.Parent = arrow
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 2)
+        corner.Parent = frame
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.new()
+        stroke.Thickness = 1
+        stroke.Transparency = .2
+        stroke.Parent = frame
+        return frame
+    end
+    local segments = {
+        segment(Vector2.new(18, 29), Vector2.new(18, 7), 3),
+        segment(Vector2.new(18, 7), Vector2.new(8, 17), 3),
+        segment(Vector2.new(18, 7), Vector2.new(28, 17), 3),
+    }
+    local label = Instance.new("TextLabel")
+    label.Name = "IslandDistance"
+    label.AnchorPoint = Vector2.new(.5, 0)
+    label.Position = UDim2.new(.5, 0, 1, 5)
+    label.Size = UDim2.fromOffset(220, 42)
+    label.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+    label.BackgroundTransparency = .2
+    label.BorderSizePixel = 0
+    label.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.SemiBold)
+    label.TextSize = 13
+    label.TextColor3 = Color3.fromRGB(241, 241, 241)
+    label.TextStrokeColor3 = Color3.new()
+    label.TextStrokeTransparency = .5
+    label.Parent = anchor
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 7)
+    corner.Parent = label
+    renderer.Label = label
+
+    function renderer:Refresh()
+        if self.dead then return end
+        local names, destinations = readIslandDestinations()
+        self.destinations = destinations
+        local existing = options.Selected.Values
+        local changed = #names ~= #existing
+        if not changed then
+            for i,name in ipairs(names) do
+                if name ~= existing[i] then changed = true; break end
+            end
+        end
+        if changed then options.Selected:SetItems(names, options.Selected.Value, true) end
+        self.nextRefresh = os.clock() + 1
+    end
+    function renderer:Update()
+        if self.dead or Window.dead then return end
+        if os.clock() >= self.nextRefresh then self:Refresh() end
+        local selected = options.Selected.Value
+        local destination = selected and self.destinations[selected]
+        local camera = workspace.CurrentCamera
+        local root = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        gui.Enabled = options.Enabled.Value and destination ~= nil and camera ~= nil and root ~= nil
+        if not gui.Enabled then return end
+        local viewport = camera.ViewportSize
+        if viewport.X < 280 or viewport.Y < 240 then gui.Enabled = false; return end
+        local center = viewport * .5
+        local projected, onScreen = camera:WorldToViewportPoint(destination)
+        local direction
+        if projected.Z > 0 then
+            direction = Vector2.new(projected.X, projected.Y) - center
+        else
+            local relative = camera.CFrame:PointToObjectSpace(destination)
+            direction = Vector2.new(relative.X, -relative.Y)
+        end
+        local axisTolerance = projected.Z > 0 and 1 or math.max(.01, math.abs(projected.Z) * .001)
+        if direction.Magnitude < axisTolerance then direction = Vector2.new(0, projected.Z > 0 and -1 or 1) end
+        direction = direction.Unit
+        local rx, ry = math.max(10, center.X - 130), math.max(10, center.Y - 105)
+        local point = Vector2.new(projected.X, projected.Y)
+        if not onScreen or projected.Z <= 0 or point.X < 130 or point.X > viewport.X - 130
+            or point.Y < 65 or point.Y > viewport.Y - 105 then
+            local radius = 1 / math.sqrt((direction.X / rx)^2 + (direction.Y / ry)^2)
+            point = center + direction * radius
+        end
+        anchor.Position = UDim2.fromOffset(point.X, point.Y)
+        arrow.Rotation = math.deg(math.atan2(direction.Y, direction.X)) + 90
+        local distance = (root.Position - destination).Magnitude
+        label.Text = ("%s\n%d studs"):format(selected, math.floor(distance + .5))
+        for _,part in ipairs(segments) do part.BackgroundColor3 = Window.Accent end
+        self.Destination = destination
+        self.Distance = distance
+        self.Direction = direction
+    end
+    function renderer:Destroy()
+        if self.dead then return end
+        self.dead = true
+        gui:Destroy()
+        table.clear(self.destinations)
+    end
+    options.Enabled:OnChanged(function() renderer:Update() end)
+    options.Selected:OnChanged(function() renderer:Update() end)
+    renderer:Refresh()
+    return renderer
+end
+
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
 local chestRenderer = createPeliChestESP(chestOptions)
 Window.PeliChestESP = chestRenderer
+local islandRenderer = createIslandESP(islandOptions)
+Window.IslandESP = islandRenderer
 Window.ESPPreview = espPreview
 Window.PlayerESP = espRenderer
 espOptions.Enabled:OnChanged(function(enabled) if not enabled then espRenderer:Clear() end end)
@@ -1074,12 +1249,14 @@ run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,function(dt)
     espPreview:Update(dt)
     espRenderer:Update(dt)
     chestRenderer:Update()
+    islandRenderer:Update()
 end)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     espPreview:Destroy()
     espRenderer:Destroy()
     chestRenderer:Destroy()
+    islandRenderer:Destroy()
 end)
 
 local Menu = Tabs.Preferences:AddLeftSection("Menu", "layout-grid")
