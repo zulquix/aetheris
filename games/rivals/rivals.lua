@@ -140,7 +140,7 @@ local shake = Aim:AddToggle("AimShake", {
 local Silent = Tabs.SilentAim:AddLeftSection("Silent aim", "target")
 local silent = Silent:AddToggle("SilentAim", {
     Text = "Silent aim", Default = false,
-    Tooltip = "Redirects shot aim without moving the camera. Uses the silent aim FOV and visibility settings below.",
+    Tooltip = "Redirects shot aim without moving the camera. Includes practice dummies while in the shooting range. Uses the FOV and visibility settings below.",
 })
 local magicBullet = Silent:AddToggle("SilentAimMagicBullet", {
     Text = "Magic bullet", Default = false,
@@ -414,9 +414,7 @@ local function targetAllowed(other, checkTeam)
     return false
 end
 
-local function candidate(camera, other, limit, selection, checkVisibility, checkTeam)
-    if not targetAllowed(other,checkTeam) then return end
-    local character = other.Character
+local function modelCandidate(camera, character, limit, selection, checkVisibility)
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local body = resolveAimPart(character,selection)
     if not humanoid or humanoid.Health <= 0 or not body or not body:IsA("BasePart") then return end
@@ -431,6 +429,23 @@ local function candidate(camera, other, limit, selection, checkVisibility, check
         if hit and not hit.Instance:IsDescendantOf(character) then return end
     end
     return pos,distance,body
+end
+
+local function candidate(camera, other, limit, selection, checkVisibility, checkTeam)
+    if not targetAllowed(other,checkTeam) then return end
+    return modelCandidate(camera,other.Character,limit,selection,checkVisibility)
+end
+
+local function practiceTarget(camera, folder, environment, limit, selection, checkVisibility)
+    if not folder or environment == nil then return end
+    local point, body
+    for _,model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") and model:GetAttribute("EnvironmentID") == environment then
+            local position, distance, part = modelCandidate(camera,model,limit,selection,checkVisibility)
+            if position then point,body,limit = position,part,distance end
+        end
+    end
+    return point,limit,body
 end
 
 local function findTarget(camera)
@@ -1455,6 +1470,13 @@ local function silentScreenPoint()
     local point, body, limit = nil, nil, camera.ViewportSize.Y*radiusFraction(silentFov)
     for _,other in ipairs(players:GetPlayers()) do
         local position, distance, part = candidate(camera,other,limit,silentPart.Value,silentVisibility.Value and not magicBullet.Value,silentTeamCheck.Value)
+        if position then point,body,limit = position,part,distance end
+    end
+    local fighter = fighterController and fighterController.LocalFighter
+    if fighter and fighter:Get("IsInShootingRange") then
+        local position, distance, part = practiceTarget(
+            camera,workspace:FindFirstChild("ShootingRangeEntities"),me:GetAttribute("EnvironmentID"),
+            limit,silentPart.Value,silentVisibility.Value and not magicBullet.Value)
         if position then point,body,limit = position,part,distance end
     end
     if not point then return end
