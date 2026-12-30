@@ -44,7 +44,7 @@ local Window = Library:CreateWindow({
 
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
-    Main = Window:AddTabGroup("Main", "layers", "General"),
+    Main = Window:AddTabGroup("Main", "layout-grid", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
@@ -125,7 +125,7 @@ do
     espOptions.Name = PlayerESP:AddToggle("ESPName", { Text = "Name", Default = true })
     espOptions.Weapon = PlayerESP:AddToggle("ESPWeapon", { Text = "Weapon", Default = true })
     espOptions.Distance = PlayerESP:AddToggle("ESPDistance", { Text = "Distance", Default = true })
-    local Extras = Tabs.Player:AddRightSection("ESP extras", "layers")
+    local Extras = Tabs.Player:AddRightSection("ESP extras", "sliders-horizontal")
     espOptions.Tracers = Extras:AddToggle("ESPTracers", { Text = "Tracers", Default = false })
     espOptions.Chams = Extras:AddToggle("ESPChams", { Text = "Chams", Default = false })
     espOptions.Arrows = Extras:AddToggle("ESPOffscreenArrows", { Text = "Offscreen arrows", Default = false })
@@ -144,7 +144,7 @@ end
 
 local chestOptions = {}
 do
-    local Chests = Tabs.World:AddLeftSection("Peli chests", "layers")
+    local Chests = Tabs.World:AddLeftSection("Peli chests", "rbxassetid://106616191863462")
     chestOptions.Enabled = Chests:AddToggle("PeliChestESP", {
         Text = "Peli chest ESP", Default = false,
     })
@@ -1361,7 +1361,7 @@ Theme:OnChanged(function(name)
     Accent:SetValue(Color3.fromHex(Library.Themes[name]))
 end)
 
-local Overlays = Tabs.Preferences:AddRightSection("Overlays", "layers")
+local Overlays = Tabs.Preferences:AddRightSection("Overlays", "list")
 
 Overlays:AddToggle("Watermark", {
     Text = "Watermark",
