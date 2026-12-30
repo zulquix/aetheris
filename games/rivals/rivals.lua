@@ -8,11 +8,11 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/329b6fdda90d096191e763c7564ea6b14f9af48d/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/15a411a162bf30bc438fc9c2699624b186b112ad/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
-    for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig" }) do
+    for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig", "AddTabGroup" }) do
         if not source:find(":" .. name .. "(", 1, true) then return false end
     end
     return source:find("function Window:syncStrip(", 1, true) ~= nil
@@ -54,13 +54,15 @@ local Window = Library:CreateWindow({
 
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
-    Aimbot = Window:AddTab("Aimbot", "crosshair", "General"),
-    SilentAim = Window:AddTab("Silent aim", "target", "General"),
-    Triggerbot = Window:AddTab("Triggerbot", "zap", "General"),
+    Combat = Window:AddTabGroup("Combat", "shield", "General"),
     Visuals = Window:AddTab("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
+
+Tabs.Aimbot = Tabs.Combat:AddTab("Aimbot", "crosshair")
+Tabs.SilentAim = Tabs.Combat:AddTab("Silent aim", "target")
+Tabs.Triggerbot = Tabs.Combat:AddTab("Triggerbot", "zap")
 
 Tabs.Home:BuildHome()
 
