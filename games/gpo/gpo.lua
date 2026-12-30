@@ -52,7 +52,45 @@ local Tabs = {
 
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
-Tabs.World = Tabs.Visuals:AddTab("World", "layers")
+Tabs.World = Tabs.Visuals:AddTab("World", "compass")
+do
+    local icon = Tabs.World.icon
+    icon.ImageTransparency = 1
+    local ring = Instance.new("Frame")
+    ring.Name = "CompassRing"
+    ring.BackgroundTransparency = 1
+    ring.Position = UDim2.fromOffset(1, 1)
+    ring.Size = UDim2.new(1, -2, 1, -2)
+    ring.Parent = icon
+    local round = Instance.new("UICorner")
+    round.CornerRadius = UDim.new(1, 0)
+    round.Parent = ring
+    local outline = Instance.new("UIStroke")
+    outline.Thickness = 1.2
+    outline.Parent = ring
+    local points = { Vector2.new(11.5, 4.5), Vector2.new(9.5, 9.5),
+        Vector2.new(4.5, 11.5), Vector2.new(6.5, 6.5) }
+    local needle = {}
+    for i,from in ipairs(points) do
+        local to = points[i % #points + 1]
+        local delta = to - from
+        local segment = Instance.new("Frame")
+        segment.Name = "CompassNeedle"
+        segment.BorderSizePixel = 0
+        segment.AnchorPoint = Vector2.new(.5, .5)
+        segment.Position = UDim2.fromOffset((from.X + to.X) * .5, (from.Y + to.Y) * .5)
+        segment.Size = UDim2.fromOffset(delta.Magnitude, 1.1)
+        segment.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+        segment.Parent = icon
+        table.insert(needle, segment)
+    end
+    local function paint()
+        outline.Color = icon.ImageColor3
+        for _,segment in ipairs(needle) do segment.BackgroundColor3 = icon.ImageColor3 end
+    end
+    Window:watch(icon:GetPropertyChangedSignal("ImageColor3"), paint)
+    paint()
+end
 Tabs.Visuals:SetFolded(true,true)
 
 do
