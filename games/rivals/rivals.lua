@@ -8,7 +8,7 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/689f04bc960ffde48e6219e9194944af602536c0/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/4d9435f34200bc2fd3ca59761f99744ff356f2e6/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -942,7 +942,7 @@ local function createESPPreview(window,page,options,environment)
     title.TextXAlignment=Enum.TextXAlignment.Left;title.Position=U(56,12);title.Size=UDim2.new(1,-104,0,22)
     local subtitle=text(header,"Subtitle","Your avatar  ·  R6",10,Color3.fromRGB(130,130,130))
     subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.Position=U(57,34);subtitle.Size=UDim2.new(1,-100,0,14)
-    local reset=make("TextButton",header,{Name="Reset",Text="↺",TextSize=25,
+    local reset=make("TextButton",header,{Name="Reset",Text="",TextSize=25,
         FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json"),TextColor3=Color3.fromRGB(203,203,203),
         BackgroundColor3=Color3.fromRGB(32,32,32),BackgroundTransparency=1,
         Position=UDim2.new(1,-45,0,15),Size=U(29,29),AutoButtonColor=false,BorderSizePixel=0})
@@ -962,7 +962,7 @@ local function createESPPreview(window,page,options,environment)
     end
     for i=1,14 do
         make("Frame",grid,{BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(150,150,150),
-            BackgroundTransparency=.975,Position=UDim2.fromScale(0,i/15),Size=UDim2.new(1,0,0,1)})
+            BackgroundTransparency=.986,Position=UDim2.fromScale(0,i/15),Size=UDim2.new(1,0,0,1)})
     end
     local glow=make("Frame",stage,{Name="StudioGlow",BackgroundColor3=Color3.new(1,1,1),
         BackgroundTransparency=.982,BorderSizePixel=0,Position=UDim2.fromScale(.12,.15),Size=UDim2.fromScale(.76,.7)})
