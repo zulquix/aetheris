@@ -74,6 +74,10 @@ local activation = Aim:AddKeybind("AimKey", {
     Mode = "Hold", ShowInTray = true, TrayText = "Aim assist",
     Tooltip = "Click the key to rebind. Use the arrow for Hold, Toggle or Always.",
 })
+local aimTeamCheck = Aim:AddToggle("AimTeamCheck", {
+    Text = "Team check", Default = true,
+    Tooltip = "Exclude teammates using the current RIVALS match team.",
+})
 local visibility = Aim:AddToggle("AimVisibility", {
     Text = "Visibility check", Default = true,
     Tooltip = "Only follow targets with a clear line of sight from the camera to the selected aim part.",
@@ -100,6 +104,10 @@ local silentPart = Silent:AddDropdown("SilentAimPart", {
     Text = "Hit part", Values = { "Head", "Torso", "HumanoidRootPart" }, Default = "Head",
 })
 
+local silentTeamCheck = Silent:AddToggle("SilentAimTeamCheck", {
+    Text = "Team check", Default = true,
+    Tooltip = "Exclude teammates from silent aim using the current RIVALS match team.",
+})
 local silentVisibility = Silent:AddToggle("SilentAimVisibility", {
     Text = "Visibility check", Default = true,
     Tooltip = "Only redirect toward the selected hit part when it is visible from the camera.",
@@ -307,8 +315,29 @@ local function resolveAimPart(character, selection)
     if part and part:IsA("BasePart") then return part end
 end
 
-local function candidate(camera, other, limit, selection, checkVisibility)
-    if other == me or (me.Team and not me.Neutral and not other.Neutral and me.Team == other.Team) then return end
+-- RIVALS keeps match teams in attributes even when Roblox Team is nil.
+-- Read them on each selection so round changes never leave a stale team cache.
+local function targetAllowed(other, checkTeam)
+    if other == me then return false end
+    local myEnvironment = me:GetAttribute("EnvironmentID")
+    local otherEnvironment = other:GetAttribute("EnvironmentID")
+    if myEnvironment ~= otherEnvironment then return false end
+    if not checkTeam then return true end
+    local myTeam = me:GetAttribute("TeamID")
+    local otherTeam = other:GetAttribute("TeamID")
+    if myTeam ~= nil or otherTeam ~= nil then
+        -- Missing/empty data can occur during joins and round transitions.
+        return myTeam ~= nil and otherTeam ~= nil and myTeam ~= "" and otherTeam ~= ""
+            and myTeam ~= otherTeam
+    end
+    if me.Team and other.Team and not me.Neutral and not other.Neutral then
+        return me.Team ~= other.Team
+    end
+    return false
+end
+
+local function candidate(camera, other, limit, selection, checkVisibility, checkTeam)
+    if not targetAllowed(other,checkTeam) then return end
     local character = other.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local body = resolveAimPart(character,selection)
@@ -329,13 +358,13 @@ end
 local function findTarget(camera)
     local radius = camera.ViewportSize.Y * radiusFraction(fov)
     if locked and locked.Parent == players then
-        local point = candidate(camera,locked,radius,aimPart.Value,visibility.Value)
+        local point = candidate(camera,locked,radius,aimPart.Value,visibility.Value,aimTeamCheck.Value)
         if point then return point end
     end
     locked = nil
     local best, limit = nil, radius
     for _,other in ipairs(players:GetPlayers()) do
-        local point,distance = candidate(camera,other,limit,aimPart.Value,visibility.Value)
+        local point,distance = candidate(camera,other,limit,aimPart.Value,visibility.Value,aimTeamCheck.Value)
         if point then
             best,limit = point,distance
             locked = other
@@ -422,7 +451,7 @@ local function silentScreenPoint()
     ray.FilterDescendantsInstances = {character,camera}
     local point, limit = nil, camera.ViewportSize.Y*radiusFraction(silentFov)
     for _,other in ipairs(players:GetPlayers()) do
-        local position, distance = candidate(camera,other,limit,silentPart.Value,silentVisibility.Value)
+        local position, distance = candidate(camera,other,limit,silentPart.Value,silentVisibility.Value,silentTeamCheck.Value)
         if position then point,limit = position,distance end
     end
     if not point then return end
