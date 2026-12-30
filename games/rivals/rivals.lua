@@ -8,7 +8,7 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/4d9435f34200bc2fd3ca59761f99744ff356f2e6/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/2536691c76263e2cda2f558ab0770d0cb50f1c01/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -66,6 +66,7 @@ Tabs.SilentAim = Tabs.Combat:AddTab("Silent aim", "target")
 Tabs.Triggerbot = Tabs.Combat:AddTab("Triggerbot", "zap")
 Tabs.Ragebot = Tabs.Rage:AddTab("Ragebot", "target")
 Tabs.AntiAim = Tabs.Rage:AddTab("Anti-aim", "crosshair")
+Tabs.RagePlayer = Tabs.Rage:AddTab("Player", "user")
 Tabs.Rage:SetFolded(true,true)
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "sun")
@@ -504,6 +505,528 @@ do
         warn("Aetheris Rivals: silent aim unavailable.",result)
     end
 end
+
+local function createRagePlayer(window,tabs)
+    local runtime={alive=true,events={},patches={},entityPatches={},alerts={},seen={},checks={},pendingChecks={},queueBusy=false,nextQueue=0,ownedQueue=nil,smokeParts=setmetatable({},{__mode="k"})}
+    local function nativeCall(fn,...)
+        local identity=type(getthreadidentity)=="function" and getthreadidentity() or nil
+        local result=table.pack(pcall(fn,...))
+        if identity and type(setthreadidentity)=="function" then setthreadidentity(identity) end
+        if not result[1] then error(result[2],0) end
+        return table.unpack(result,2,result.n)
+    end
+    local c={}
+    runtime.controls=c
+    local rs=game:GetService("ReplicatedStorage")
+    local ps=me.PlayerScripts
+    local function loadModule(instance)
+        if not instance then return end
+        local ok,value=pcall(require,instance)
+        if ok then return value end
+    end
+    local controllers=ps:FindFirstChild("Controllers")
+    local modules=ps:FindFirstChild("Modules")
+    local function controller(name) return loadModule(controllers and controllers:FindFirstChild(name)) end
+    local mechanics=controller("MechanicsController")
+    local device=controller("ControlsController")
+    local matchmaking=controller("MatchmakingController")
+    local duelLibrary=loadModule(rs.Modules:FindFirstChild("DuelLibrary"))
+    local constants=loadModule(rs.Modules:FindFirstChild("CONSTANTS")) or {}
+    local smokeClass=loadModule(modules and modules:FindFirstChild("SmokeCloud"))
+    local fighterModule=modules and modules:FindFirstChild("ClientReplicatedClasses")
+    fighterModule=fighterModule and fighterModule:FindFirstChild("ClientFighter")
+    local interfaceModule=fighterModule and fighterModule:FindFirstChild("FighterInterface")
+    local flashClass=loadModule(interfaceModule and interfaceModule:FindFirstChild("Flashed"))
+    local playerPage=tabs.RagePlayer
+    local movement=playerPage:AddLeftSection("Movement","activity")
+    c.ForceSprint=movement:AddToggle("RageForceSprint",{Text="Force sprint",Default=false})
+    c.Walkspeed=movement:AddToggle("RageWalkspeed",{Text="Walkspeed modifier",Default=false})
+    c.WalkspeedValue=movement:AddSlider("RageWalkspeedValue",{Text="Walkspeed",Min=1,Max=150,Default=32,Suffix=" studs/s"})
+    c.SlideSpeed=movement:AddToggle("RageSlideSpeed",{Text="Slide speed",Default=false})
+    c.SlideSpeedValue=movement:AddSlider("RageSlideSpeedValue",{Text="Slide speed",Min=1,Max=200,Default=64,Suffix=" studs/s"})
+    c.Fly=movement:AddToggle("RageVelocityFly",{Text="Velocity fly",Default=false,Tooltip="WASD to move, Space to rise, Left Ctrl to descend."})
+    c.FlySpeed=movement:AddSlider("RageFlySpeed",{Text="Fly speed",Min=1,Max=200,Default=50,Suffix=" studs/s"})
+    c.NoKnockback=movement:AddToggle("RageNoKnockback",{Text="No knockback",Default=false})
+    local effects=playerPage:AddRightSection("Effects","layers")
+    c.DeviceSpoof=effects:AddToggle("RageDeviceSpoof",{Text="Device spoof",Default=false})
+    c.Device=effects:AddDropdown("RageSpoofDevice",{Text="Device",Values={"MouseKeyboard","Touch","Gamepad"},Default="MouseKeyboard"})
+    c.NoFlash=effects:AddToggle("RageNoFlashbang",{Text="No flashbang",Default=false})
+    c.AntiFreeze=effects:AddToggle("RageAntiFreeze",{Text="Anti freeze",Default=false})
+    c.NoSmoke=effects:AddToggle("RageNoSmoke",{Text="No smoke",Default=false})
+    local queue=playerPage:AddLeftSection("Auto queue","play")
+    c.AutoQueue=queue:AddToggle("RageAutoQueue",{Text="Auto queue",Default=false,Tooltip="Queues the selected mode when you are outside a match. Turning it off cancels a queue started by this feature."})
+    c.QueueMode=queue:AddDropdown("RageQueueMode",{Text="Gamemode",Values={"Casual","Ranked"},Default="Casual"})
+    c.QueueSize=queue:AddDropdown("RageQueueSize",{Text="Players",Values={"1v1","2v2","3v3","4v4","5v5"},Default="1v1"})
+    local safety=playerPage:AddRightSection("Safety","shield")
+    c.SpectatorWarning=safety:AddToggle("RageSpectatorWarning",{Text="Spectator warning",Default=false})
+    c.ModeratorDetection=safety:AddToggle("RageModeratorDetection",{Text="Moderator detection",Default=false,Tooltip="Checks public staff roles in the experience creator's group. Alerts repeat for five seconds."})
+    local anti=tabs.AntiAim:AddLeftSection("Anti aim","crosshair")
+    c.AntiAim=anti:AddToggle("RageAntiAim",{Text="Anti aim",Default=false})
+    c.FakePosition=anti:AddKeybind("RageFakePositionKey",{Text="Fake position",Mode="Toggle",ShowInTray=true,TrayText="Fake position",Tooltip="Assign a key to toggle fake position. Server replication can limit the effect."})
+    local function connect(signal,fn)
+        local connection=signal:Connect(fn)
+        table.insert(runtime.events,connection)
+        return connection
+    end
+    local function notify(title,message)
+        if runtime.alive and not window.dead then window:Notify(title,message,3) end
+    end
+    local function unavailable(control,reason)
+        control:SetValue(false)
+        notify("Feature unavailable",reason)
+    end
+    local function patch(target,key,make,list)
+        if not target or type(target[key])~="function" then return false end
+        local previous=rawget(target,key)
+        local original=target[key]
+        local wrapper=make(function(...) return nativeCall(original,...) end)
+        target[key]=wrapper
+        table.insert(list or runtime.patches,function()
+            if rawget(target,key)==wrapper then target[key]=previous end
+        end)
+        return true
+    end
+    local function restore(list)
+        for i=#list,1,-1 do pcall(list[i]) end
+        table.clear(list)
+    end
+    function runtime:Burst(key,title,message,control)
+        if not self.alive then return end
+        if self.alerts[key] then
+            self.alerts[key].message=message
+            self.alerts[key].untilTime=os.clock()+5
+            return
+        end
+        self.alerts[key]={title=title,message=message,control=control,untilTime=os.clock()+5,nextTime=0}
+    end
+    function runtime:UpdateAlerts(now)
+        for key,alert in pairs(self.alerts) do
+            if now>=alert.untilTime or not alert.control.Value then
+                self.alerts[key]=nil
+            elseif now>=alert.nextTime then
+                window:Notify(alert.title,alert.message,1.15)
+                alert.nextTime=now+.75
+            end
+        end
+    end
+    local queueMap={Casual={},Ranked={}}
+    for _,size in ipairs({"1v1","2v2","3v3","4v4","5v5"}) do
+        local definitions=duelLibrary and duelLibrary.MatchmakingQueues or {}
+        if definitions[size] then queueMap.Casual[size]=size end
+        if definitions["ranked_"..size] then queueMap.Ranked[size]="ranked_"..size end
+    end
+    function runtime:QueueName()
+        return queueMap[c.QueueMode.Value] and queueMap[c.QueueMode.Value][c.QueueSize.Value]
+    end
+    local function updateSizes()
+        local values={}
+        for _,size in ipairs({"1v1","2v2","3v3","4v4","5v5"}) do
+            if queueMap[c.QueueMode.Value] and queueMap[c.QueueMode.Value][size] then table.insert(values,size) end
+        end
+        c.QueueSize:SetItems(values,table.find(values,c.QueueSize.Value) and c.QueueSize.Value or values[1])
+    end
+    local remotes=rs:FindFirstChild("Remotes")
+    local matchmakingRemotes=remotes and remotes:FindFirstChild("Matchmaking")
+    local updateQueue=matchmakingRemotes and matchmakingRemotes:FindFirstChild("UpdateQueueStatus")
+    if updateQueue then
+        connect(updateQueue.OnClientEvent,function(name)
+            runtime.queuedName=type(name)=="string" and name~="" and name or nil
+            if not runtime.queuedName then runtime.ownedQueue=nil end
+        end)
+    end
+    local uiModules=modules and modules:FindFirstChild("UserInterface")
+    local lobbyUi=uiModules and uiModules:FindFirstChild("Lobby")
+    local queueWidget=loadModule(lobbyUi and lobbyUi:FindFirstChild("Matchmaking"))
+    runtime.queuedName=queueWidget and queueWidget._current_queue_name or nil
+    local teleporting=loadModule(uiModules and uiModules:FindFirstChild("Teleporting"))
+    local function cancelOwnedQueue()
+        if runtime.ownedQueue and matchmaking then
+            local owned=runtime.ownedQueue
+            runtime.ownedQueue=nil
+            if not runtime.queuedName or runtime.queuedName==owned then pcall(nativeCall,matchmaking.TryLeaveQueue,matchmaking) end
+        end
+    end
+    c.QueueMode:OnChanged(function() updateSizes() cancelOwnedQueue() runtime.nextQueue=0 end)
+    c.QueueSize:OnChanged(function() cancelOwnedQueue() runtime.nextQueue=0 end)
+    c.AutoQueue:OnChanged(function(enabled)
+        if enabled and (not matchmaking or not updateQueue or not duelLibrary) then
+            unavailable(c.AutoQueue,"Matchmaking is unavailable in this client.")
+            return
+        end
+        if not enabled then cancelOwnedQueue() end
+        runtime.nextQueue=0
+    end)
+    updateSizes()
+    function runtime:CanQueue(now,fighter)
+        if not self.alive or not c.AutoQueue.Value or self.queueBusy or now<self.nextQueue or self.queuedName then return false end
+        if not fighter then return false end
+        local matchOver=workspace:GetAttribute("MatchmadeGameOver")==true
+        if nativeCall(fighter.Get,fighter,"IsInDuel") and not matchOver then return false end
+        if teleporting and teleporting.Enabled then return false end
+        if constants.IS_MATCHMAKING_SERVER and not workspace:GetAttribute("MatchmadeGameOver") then return false end
+        return self:QueueName()~=nil
+    end
+    function runtime:UpdateQueue(now,fighter)
+        if not self:CanQueue(now,fighter) then return end
+        local name=self:QueueName()
+        self.queueBusy=true
+        self.nextQueue=now+12
+        task.spawn(function()
+            local ok,status=pcall(nativeCall,matchmaking.QueueInto,matchmaking,name)
+            self.queueBusy=false
+            if ok and (status=="Success" or status==true) then
+                if not self.alive or not c.AutoQueue.Value then
+                    if not self.queuedName or self.queuedName==name then pcall(nativeCall,matchmaking.TryLeaveQueue,matchmaking) end
+                    return
+                end
+                self.ownedQueue=name
+                self.queuedName=name
+                notify("Auto queue","Queued for "..c.QueueMode.Value.." "..c.QueueSize.Value..".")
+            elseif self.alive and c.AutoQueue.Value then
+                self.nextQueue=os.clock()+20
+                notify("Auto queue",ok and tostring(status or "Queue request was declined.") or "Queue request failed. Retrying shortly.")
+            end
+        end)
+    end
+    local originalDevice,originalScheme
+    patch(device,"SetControls",function(original)
+        return function(self,kind,...)
+            if runtime.alive and c.DeviceSpoof.Value then
+                self._control_scheme_setting="Automatic"
+                kind=c.Device.Value
+            end
+            return original(self,kind,...)
+        end
+    end)
+    local function syncDevice()
+        if not device then
+            if c.DeviceSpoof.Value then unavailable(c.DeviceSpoof,"The device controller is unavailable.") end
+            return
+        end
+        if c.DeviceSpoof.Value then
+            if not originalDevice then originalDevice=device.CurrentControls originalScheme=device._control_scheme_setting end
+            device._control_scheme_setting="Automatic"
+            device:SetControls(c.Device.Value)
+        elseif originalDevice then
+            local kind=originalDevice
+            device._control_scheme_setting=originalScheme
+            originalDevice,originalScheme=nil,nil
+            device:SetControls(kind)
+        end
+    end
+    c.DeviceSpoof:OnChanged(syncDevice)
+    c.Device:OnChanged(syncDevice)
+    patch(mechanics,"IsFrozen",function(original)
+        return function(self,...)
+            if runtime.alive and c.AntiFreeze.Value and fighterController and self.LocalFighter==fighterController.LocalFighter then return false end
+            return original(self,...)
+        end
+    end)
+    patch(mechanics,"_GetWalkSpeed",function(original)
+        return function(self,...)
+            local speed=original(self,...)
+            if runtime.alive and c.Walkspeed.Value and self.LocalFighter==fighterController.LocalFighter and speed>0 then return c.WalkspeedValue.Value end
+            return speed
+        end
+    end)
+    local function refreshWalkspeed()
+        if mechanics and mechanics.LocalFighter and mechanics.LocalFighter.Entity then pcall(nativeCall,mechanics._UpdateWalkSpeed,mechanics) end
+    end
+    c.Walkspeed:OnChanged(function(enabled)
+        if enabled and not mechanics then unavailable(c.Walkspeed,"The movement controller is unavailable.") return end
+        refreshWalkspeed()
+    end)
+    c.WalkspeedValue:OnChanged(refreshWalkspeed)
+    c.AntiFreeze:OnChanged(function(enabled)
+        if enabled and not mechanics then unavailable(c.AntiFreeze,"The movement controller is unavailable.") return end
+        refreshWalkspeed()
+    end)
+    c.ForceSprint:OnChanged(function(enabled)
+        if enabled and not mechanics then unavailable(c.ForceSprint,"The movement controller is unavailable.") return end
+        if enabled then
+            runtime.originalSprint=mechanics.IsSprinting
+        elseif runtime.forcedSprint and mechanics and mechanics.LocalFighter then
+            pcall(nativeCall,mechanics.SetSprinting,mechanics,runtime.originalSprint or input:IsKeyDown(Enum.KeyCode.LeftShift))
+            runtime.forcedSprint=nil
+        end
+    end)
+    c.SlideSpeed:OnChanged(function(enabled)
+        if enabled and not mechanics then unavailable(c.SlideSpeed,"The slide controller is unavailable.") end
+    end)
+    patch(flashClass,"Flash",function(original)
+        return function(self,...)
+            if runtime.alive and c.NoFlash.Value then return end
+            return original(self,...)
+        end
+    end)
+    patch(flashClass,"_UpdateVisibility",function(original)
+        return function(self,...)
+            if runtime.alive and c.NoFlash.Value then
+                for _,group in pairs(self._flash_objects or {}) do
+                    for _,entry in pairs(group) do
+                        local object=entry[1]
+                        if typeof(object)=="Instance" then object.Parent=nil end
+                    end
+                end
+                return
+            end
+            return original(self,...)
+        end
+    end)
+    c.NoFlash:OnChanged(function(enabled)
+        if enabled and not flashClass then unavailable(c.NoFlash,"The flashbang interface is unavailable.") return end
+        local fighter=fighterController and fighterController.LocalFighter
+        local flashed=fighter and fighter.FighterInterface and fighter.FighterInterface.Flashed
+        if flashed then pcall(nativeCall,flashed._UpdateVisibility,flashed) end
+    end)
+    function runtime:HideSmokeModel(model)
+        for _,part in ipairs(model:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if self.smokeParts[part]==nil then self.smokeParts[part]=part.LocalTransparencyModifier end
+                part.LocalTransparencyModifier=1
+            end
+        end
+    end
+    function runtime:RestoreSmoke()
+        for part,value in pairs(self.smokeParts) do
+            if part.Parent and part.LocalTransparencyModifier==1 then part.LocalTransparencyModifier=value end
+            self.smokeParts[part]=nil
+        end
+    end
+    patch(smokeClass,"_UpdateCoreLogic",function(original)
+        return function(self,...)
+            local result=table.pack(original(self,...))
+            if runtime.alive and c.NoSmoke.Value and self.Model then runtime:HideSmokeModel(self.Model) end
+            return table.unpack(result,1,result.n)
+        end
+    end)
+    c.NoSmoke:OnChanged(function(enabled)
+        if enabled and not smokeClass then unavailable(c.NoSmoke,"The smoke renderer is unavailable.") return end
+        if not enabled then runtime:RestoreSmoke() end
+    end)
+    local function currentCharacter()
+        local character=me.Character
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        local root=character and character:FindFirstChild("HumanoidRootPart")
+        if not humanoid or humanoid.Health<=0 or not root then return end
+        return character,humanoid,root
+    end
+    function runtime:StopFly()
+        local state=self.flyState
+        if not state then return end
+        self.flyState=nil
+        if state.velocity then state.velocity:Destroy() end
+        if state.attachment then state.attachment:Destroy() end
+        if state.humanoid.Parent then
+            state.humanoid.PlatformStand=state.platformStand
+            state.humanoid.AutoRotate=state.autoRotate
+            if not state.platformStand then state.humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end
+        end
+    end
+    function runtime:UpdateFly(humanoid,root)
+        if not c.Fly.Value or not humanoid or not root or root.Anchored then self:StopFly() return end
+        if self.flyState and self.flyState.root~=root then self:StopFly() end
+        if not self.flyState then
+            local attachment=Instance.new("Attachment")
+            attachment.Name="AetherisFlyAttachment"
+            attachment.Parent=root
+            local velocity=Instance.new("LinearVelocity")
+            velocity.Name="AetherisFlyVelocity"
+            velocity.Attachment0=attachment
+            velocity.RelativeTo=Enum.ActuatorRelativeTo.World
+            velocity.VelocityConstraintMode=Enum.VelocityConstraintMode.Vector
+            velocity.ForceLimitsEnabled=false
+            velocity.VectorVelocity=Vector3.zero
+            velocity.Parent=root
+            self.flyState={root=root,humanoid=humanoid,attachment=attachment,velocity=velocity,
+                platformStand=humanoid.PlatformStand,autoRotate=humanoid.AutoRotate}
+        end
+        local vector=Vector3.zero
+        local camera=workspace.CurrentCamera
+        if camera and not input:GetFocusedTextBox() and not window.listening and not (window.visible and not window.minimized) then
+            local x=(input:IsKeyDown(Enum.KeyCode.D) and 1 or 0)-(input:IsKeyDown(Enum.KeyCode.A) and 1 or 0)
+            local z=(input:IsKeyDown(Enum.KeyCode.W) and 1 or 0)-(input:IsKeyDown(Enum.KeyCode.S) and 1 or 0)
+            local y=(input:IsKeyDown(Enum.KeyCode.Space) and 1 or 0)-(input:IsKeyDown(Enum.KeyCode.LeftControl) and 1 or 0)
+            vector=camera.CFrame.RightVector*x+camera.CFrame.LookVector*z+Vector3.yAxis*y
+            if vector.Magnitude>1 then vector=vector.Unit end
+        end
+        humanoid.PlatformStand=true
+        humanoid.AutoRotate=false
+        self.flyState.velocity.VectorVelocity=vector*c.FlySpeed.Value
+    end
+    c.Fly:OnChanged(function(enabled) if not enabled then runtime:StopFly() end end)
+    function runtime:RestorePosition()
+        local pending=self.fakePending
+        if not pending then return end
+        self.fakePending=nil
+        if pending.root.Parent and me.Character==pending.character then
+            pending.root.CFrame=pending.frame
+            pending.root.AssemblyLinearVelocity=pending.linear
+            pending.root.AssemblyAngularVelocity=pending.angular
+        end
+    end
+    c.AntiAim:OnChanged(function(enabled) if not enabled then runtime:RestorePosition() end end)
+    local groupId=game.CreatorType==Enum.CreatorType.Group and game.CreatorId or nil
+    local groupService=game:GetService("GroupService")
+    function runtime:StaffRole(name)
+        local value=tostring(name):lower()
+        for _,word in ipairs({"moderator","admin","developer","owner","staff"}) do
+            if value:find(word,1,true) then return true end
+        end
+        return value:find("%f[%a]mod%f[%A]")~=nil
+    end
+    local function scheduleCheck(player)
+        if player==me or runtime.seen[player.UserId] or runtime.pendingChecks[player.UserId] then return end
+        runtime.pendingChecks[player.UserId]=true
+        table.insert(runtime.checks,player)
+    end
+    c.ModeratorDetection:OnChanged(function(enabled)
+        table.clear(runtime.checks)
+        table.clear(runtime.pendingChecks)
+        table.clear(runtime.seen)
+        if enabled then
+            if not groupId then unavailable(c.ModeratorDetection,"This experience has no creator group to check.") return end
+            for _,player in ipairs(players:GetPlayers()) do scheduleCheck(player) end
+        end
+    end)
+    connect(players.PlayerAdded,function(player) if c.ModeratorDetection.Value then scheduleCheck(player) end end)
+    connect(players.PlayerRemoving,function(player)
+        runtime.seen[player.UserId]=nil
+        runtime.pendingChecks[player.UserId]=nil
+    end)
+    local function checkOnePlayer()
+        if not c.ModeratorDetection.Value or runtime.checking or #runtime.checks==0 then return end
+        local player=table.remove(runtime.checks,1)
+        runtime.checking=true
+        task.spawn(function()
+            local ok,data=pcall(groupService.GetRolesInGroupAsync,groupService,player.UserId,groupId)
+            runtime.checking=false
+            runtime.pendingChecks[player.UserId]=nil
+            if not runtime.alive or not c.ModeratorDetection.Value or player.Parent~=players then return end
+            if not ok then
+                if not runtime.roleError then notify("Moderator detection","Public group roles could not be checked.") runtime.roleError=true end
+                return
+            end
+            runtime.seen[player.UserId]=true
+            for _,role in ipairs(data.Roles or {}) do
+                if runtime:StaffRole(role.Name) then
+                    runtime:Burst("moderator:"..player.UserId,"Moderator detected",player.DisplayName.." (@"..player.Name..") - "..role.Name,c.ModeratorDetection)
+                    break
+                end
+            end
+        end)
+    end
+    local boundFighter,boundEntity,lastSpectators
+    local function syncEntity(fighter)
+        local entity=fighter and fighter.Entity
+        if fighter==boundFighter and entity==boundEntity then return end
+        restore(runtime.entityPatches)
+        runtime:RestorePosition()
+        runtime:StopFly()
+        boundFighter,boundEntity,lastSpectators=fighter,entity,nil
+        if not entity then return end
+        patch(entity,"Get",function(original)
+            return function(self,key,...)
+                if runtime.alive and c.AntiFreeze.Value and key=="IsFrozen" then return false end
+                return original(self,key,...)
+            end
+        end,runtime.entityPatches)
+        patch(entity.Airborne,"FromServer",function(original)
+            return function(self,...)
+                if runtime.alive and c.NoKnockback.Value then return end
+                return original(self,...)
+            end
+        end,runtime.entityPatches)
+    end
+    local function checkSpectators(fighter)
+        local count=fighter and tonumber(nativeCall(fighter.Get,fighter,"NumSpectators")) or 0
+        count=count or 0
+        if c.SpectatorWarning.Value and count>0 and (not lastSpectators or count>lastSpectators) then
+            runtime:Burst("spectators","Spectator warning",tostring(count).." player"..(count==1 and " is" or "s are").." spectating you.",c.SpectatorWarning)
+        end
+        lastSpectators=count
+    end
+    c.SpectatorWarning:OnChanged(function() lastSpectators=nil end)
+    local lastSlowUpdate=0
+    local renderName="AetherisPlayerRestore_"..game:GetService("HttpService"):GenerateGUID(false)
+    run:BindToRenderStep(renderName,Enum.RenderPriority.First.Value,function()
+        runtime:RestorePosition()
+    end)
+    connect(run.PreSimulation,function()
+        if not runtime.alive then return end
+        local _,humanoid,root=currentCharacter()
+        runtime:UpdateFly(humanoid,root)
+        if c.SlideSpeed.Value and mechanics and mechanics.IsSliding and mechanics._sliding_velocity then
+            local velocity=mechanics._sliding_velocity.Velocity
+            local horizontal=Vector3.new(velocity.X,0,velocity.Z)
+            if horizontal.Magnitude>.01 then
+                mechanics._sliding_velocity.Velocity=horizontal.Unit*c.SlideSpeedValue.Value+Vector3.yAxis*velocity.Y
+            end
+        end
+    end)
+    connect(run.Heartbeat,function()
+        if not runtime.alive then return end
+        local fighter=fighterController and fighterController.LocalFighter
+        syncEntity(fighter)
+        local now=os.clock()
+        local character,humanoid,root=currentCharacter()
+        if c.ForceSprint.Value and mechanics and mechanics.LocalFighter==fighter and humanoid
+            and not input:GetFocusedTextBox() and not (window.visible and not window.minimized) then
+            if not mechanics.IsSprinting then
+                nativeCall(mechanics.SetSprinting,mechanics,true)
+                runtime.forcedSprint=true
+            end
+        end
+        if c.Walkspeed.Value or c.AntiFreeze.Value then refreshWalkspeed() end
+        if now-lastSlowUpdate>=.25 then
+            lastSlowUpdate=now
+            runtime:UpdateAlerts(now)
+            checkSpectators(fighter)
+            checkOnePlayer()
+            runtime:UpdateQueue(now,fighter)
+        end
+        if c.AntiAim.Value and c.FakePosition.Active and root and not root.Anchored
+            and not c.Fly.Value and not input:GetFocusedTextBox() and not (window.visible and not window.minimized) then
+            runtime:RestorePosition()
+            runtime.fakePending={root=root,character=character,frame=root.CFrame,
+                linear=root.AssemblyLinearVelocity,angular=root.AssemblyAngularVelocity}
+            root.CFrame=root.CFrame*CFrame.new(8,0,0)
+        elseif runtime.fakePending then
+            runtime:RestorePosition()
+        end
+    end)
+    function runtime:Destroy()
+        if not self.alive then return end
+        self.alive=false
+        for _,connection in ipairs(self.events) do connection:Disconnect() end
+        table.clear(self.events)
+        run:UnbindFromRenderStep(renderName)
+        self:RestorePosition()
+        self:StopFly()
+        self:RestoreSmoke()
+        cancelOwnedQueue()
+        restore(self.entityPatches)
+        restore(self.patches)
+        if originalDevice and device then
+            device._control_scheme_setting=originalScheme
+            pcall(nativeCall,device.SetControls,device,originalDevice)
+        end
+        if self.forcedSprint and mechanics and mechanics.LocalFighter then
+            pcall(nativeCall,mechanics.SetSprinting,mechanics,self.originalSprint or input:IsKeyDown(Enum.KeyCode.LeftShift))
+        end
+        refreshWalkspeed()
+        local fighter=fighterController and fighterController.LocalFighter
+        local flashed=fighter and fighter.FighterInterface and fighter.FighterInterface.Flashed
+        if flashed then pcall(nativeCall,flashed._UpdateVisibility,flashed) end
+        table.clear(self.alerts)
+        table.clear(self.checks)
+    end
+    window.gui.Destroying:Once(function() runtime:Destroy() end)
+    return runtime
+end
+
+local ragePlayerRuntime = createRagePlayer(Window,Tabs)
+Window.PlayerRuntime = ragePlayerRuntime
 
 -- ESP owns one overlay and its own Highlights; it never edits characters.
 local function createPlayerESP(options,environment)
