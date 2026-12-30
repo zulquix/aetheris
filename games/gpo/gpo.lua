@@ -191,6 +191,27 @@ do
     })
 end
 
+local farmOptions = {}
+do
+    local Farm = Tabs.PeliFarm:AddLeftSection("Peli Farm", "rbxassetid://106616191863462")
+    farmOptions.Enabled = Farm:AddToggle("PeliFarm", {
+        Text = "Enable Peli Farm", Default = false, Save = false,
+    })
+    farmOptions.Range = Farm:AddSlider("PeliFarmRange", {
+        Text = "Farm radius", Min = 100, Max = 5000, Default = 1000, Increment = 50, Suffix = " studs",
+        Tooltip = "Searches around the position where you start the farm.",
+    })
+    farmOptions.ServerHop = Farm:AddToggle("PeliFarmServerHop", {
+        Text = "Server hop when empty", Default = false,
+        Tooltip = "Hops after no unopened chests remain in the farm radius.",
+    })
+    local Session = Tabs.PeliFarm:AddRightSection("Farm session", "activity")
+    farmOptions.Island = Session:AddReadout("PeliFarmIsland", { Text = "Detected island", Default = "Detecting", Save = false })
+    farmOptions.Status = Session:AddReadout("PeliFarmStatus", { Text = "Status", Default = "Stopped", Save = false })
+    farmOptions.Detected = Session:AddReadout("PeliFarmDetected", { Text = "Chests remaining", Default = "0", Save = false })
+    farmOptions.Collected = Session:AddReadout("PeliFarmCollected", { Text = "Chests opened", Default = "0", Save = false })
+end
+
 local players = game:GetService("Players")
 local me = players.LocalPlayer
 local input = game:GetService("UserInputService")
@@ -1290,10 +1311,563 @@ local function createIslandESP(options)
     return renderer
 end
 
+local function createPeliFarm(options, tracker)
+    local farm = { dead=false, running=false, generation=0, collected=0, opened=setmetatable({}, {__mode="k"}),
+        failures=setmetatable({}, {__mode="k"}), visited={}, emptySince=nil, lastHop=0 }
+    local TweenService = game:GetService("TweenService")
+    local PathfindingService = game:GetService("PathfindingService")
+    local TeleportService = game:GetService("TeleportService")
+    local HttpService = game:GetService("HttpService")
+    local ticketPath = "Aetheris/GPOFarmResume.json"
+    local bodySize = Vector3.new(3.2, 4.2, 3.2)
+
+    function farm:SetStatus(text)
+        self.status = text
+        if not self.dead and not Window.dead then options.Status:SetValue(text) end
+    end
+    function farm:Character()
+        local character = me.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if root and humanoid and humanoid.Health > 0 then return character, root, humanoid end
+    end
+    function farm:Active(token)
+        return not self.dead and not Window.dead and self.running and options.Enabled.Value and self.generation == token
+    end
+    function farm:Pause(seconds, token)
+        local untilTime = os.clock() + seconds
+        repeat
+            if not self:Active(token) then return false end
+            task.wait(math.min(.1, math.max(.01, untilTime-os.clock())))
+        until os.clock() >= untilTime
+        return self:Active(token)
+    end
+    function farm:DetectIsland(position)
+        local _,destinations = readIslandDestinations()
+        local best, distance = "Unknown island", math.huge
+        for name,point in pairs(destinations) do
+            local d = (point-position).Magnitude
+            if d < distance then best,distance = name,d end
+        end
+        return best
+    end
+    function farm:ChestBase(chest)
+        if not chest or not chest.Parent or chest.Name ~= "Chest" then return end
+        local env = chest.Parent
+        if env.Name ~= "Env" or env.Parent ~= workspace then return end
+        local base,top = chest:FindFirstChild("BottomBase"),chest:FindFirstChild("TopBase")
+        if base and top and base:IsA("BasePart") and top:IsA("BasePart")
+            and (base.Transparency < 1 or top.Transparency < 1) then return base end
+    end
+    function farm:IsOpened(chest)
+        if self.opened[chest] then return true end
+        if not self:ChestBase(chest) then return true end
+        for _,joint in ipairs(chest:GetDescendants()) do
+            if joint:IsA("Motor6D") and joint.Name == "TopBase" then
+                local original = joint:FindFirstChild("DefaultC1")
+                if original and original:IsA("CFrameValue") then
+                    local _,angle = original.Value:ToObjectSpace(joint.C1):ToAxisAngle()
+                    if math.abs(angle) > .25 then return true end
+                end
+            end
+        end
+        return false
+    end
+    function farm:Candidates()
+        local _,root = self:Character()
+        if not root then return {},0 end
+        local candidates,blocked = {},0
+        local center = self.origin or root.Position
+        local env = workspace:FindFirstChild("Env")
+        if not env then return candidates,blocked end
+        for _,chest in ipairs(env:GetChildren()) do
+            local base = self:ChestBase(chest)
+            if base and not self:IsOpened(chest) and (base.Position-center).Magnitude <= options.Range.Value then
+                local failure = self.failures[chest]
+                if failure and failure.attempts >= 3 then blocked += 1
+                elseif not failure or os.clock() >= failure.retryAt then
+                    table.insert(candidates,{chest=chest,distance=(base.Position-root.Position).Magnitude})
+                else blocked += 1 end
+            end
+        end
+        table.sort(candidates,function(a,b) return a.distance < b.distance end)
+        return candidates,blocked
+    end
+    function farm:Query(chest)
+        local character = me.Character
+        local exclusions = {}
+        if character then table.insert(exclusions,character) end
+        for _,name in ipairs({"PlayerCharacters","NPCs","Effects","Projectiles"}) do
+            local folder = workspace:FindFirstChild(name)
+            if folder then table.insert(exclusions,folder) end
+        end
+        if chest then table.insert(exclusions,chest) end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = exclusions
+        params.IgnoreWater = true
+        params.RespectCanCollide = true
+        return params
+    end
+    function farm:ClearSegment(from, to, params)
+        local delta = to-from
+        if delta.Magnitude < .05 then return true end
+        return workspace:Blockcast(CFrame.new(from),bodySize,delta,params) == nil
+    end
+    function farm:Approaches(chest, from, params)
+        local base = self:ChestBase(chest)
+        if not base then return {} end
+        local _,_,humanoid = self:Character()
+        local root = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        local standing = humanoid and root and humanoid.HipHeight + root.Size.Y*.5
+            + (humanoid.RigType == Enum.HumanoidRigType.R6 and 2 or 0) or 3
+        local toward = Vector3.new(from.X-base.Position.X,0,from.Z-base.Position.Z)
+        if toward.Magnitude < .01 then toward = Vector3.new(0,0,1) end
+        local angle = math.atan2(toward.Z,toward.X)
+        local result = {}
+        for _,offset in ipairs({0,math.pi*.25,-math.pi*.25,math.pi*.5,-math.pi*.5,math.pi*.75,-math.pi*.75,math.pi}) do
+            local side = Vector3.new(math.cos(angle+offset),0,math.sin(angle+offset))
+            local point = base.Position+side*4.5
+            local ground = workspace:Raycast(point+Vector3.new(0,8,0),Vector3.new(0,-25,0),params)
+            if ground then
+                point = Vector3.new(point.X,ground.Position.Y+standing+.35,point.Z)
+                if math.abs(point.Y-base.Position.Y) <= 8 then table.insert(result,point) end
+            end
+        end
+        return result
+    end
+    function farm:StandingHeight(humanoid, root)
+        return humanoid.HipHeight + root.Size.Y*.5
+            + (humanoid.RigType == Enum.HumanoidRigType.R6 and 2 or 0)
+    end
+    function farm:GroundRoute(from, goal, params)
+        local _,root,humanoid = self:Character()
+        if not root then return end
+        local standing = self:StandingHeight(humanoid,root)
+        local horizontal = Vector3.new(goal.X-from.X,0,goal.Z-from.Z)
+        local count = math.max(1,math.ceil(horizontal.Magnitude/3))
+        local points,previous = {from},from
+        for i=1,count do
+            local fraction=i/count
+            local x,z=from.X+(goal.X-from.X)*fraction,from.Z+(goal.Z-from.Z)*fraction
+            local sample=Vector3.new(x,previous.Y+2.5,z)
+            local hit=workspace:Raycast(sample,Vector3.new(0,-standing-8,0),params)
+            if not hit or hit.Normal.Y<.55 then return end
+            local point=Vector3.new(x,hit.Position.Y+standing+.15,z)
+            local rise=point.Y-previous.Y
+            if rise>1.9 or rise < -4 or not self:ClearSegment(previous,point,params) then return end
+            table.insert(points,point)
+            previous=point
+        end
+        if (previous-goal).Magnitude>3 then return end
+        return points
+    end
+    function farm:PlanRoute(chest, token)
+        local _,root,humanoid = self:Character()
+        local base = self:ChestBase(chest)
+        if not root or not base then return end
+        local from,params=root.Position,self:Query(chest)
+        local goals=self:Approaches(chest,from,params)
+        for _,goal in ipairs(goals) do
+            local direct=self:GroundRoute(from,goal,params)
+            if direct then return direct,params,{} end
+        end
+        for i=1,math.min(4,#goals) do
+            if not self:Active(token) then return end
+            local path=PathfindingService:CreatePath({
+                AgentRadius=2,AgentHeight=5,AgentCanJump=true,AgentCanClimb=true,WaypointSpacing=4,
+            })
+            self.path=path
+            local ok=pcall(function() path:ComputeAsync(from,goals[i]) end)
+            local points,actions,valid={from},{},false
+            if ok and self:Active(token) and path.Status==Enum.PathStatus.Success then
+                valid=true
+                local lift=self:StandingHeight(humanoid,root)
+                local jumpNext=false
+                for _,waypoint in ipairs(path:GetWaypoints()) do
+                    local target=waypoint.Position+Vector3.new(0,lift+.15,0)
+                    local action=jumpNext and "Jump" or waypoint.Label=="Climb" and "Climb" or nil
+                    jumpNext=waypoint.Action==Enum.PathWaypointAction.Jump
+                    if action then
+                        table.insert(points,target)
+                        actions[#points]=action
+                    else
+                        local segment=self:GroundRoute(points[#points],target,params)
+                        if not segment then valid=false;break end
+                        for j=2,#segment do table.insert(points,segment[j]) end
+                    end
+                end
+                if valid then
+                    local finish=self:GroundRoute(points[#points],goals[i],params)
+                    if not finish then valid=false
+                    else for j=2,#finish do table.insert(points,finish[j]) end end
+                end
+            end
+            path:Destroy();self.path=nil
+            if valid then return points,params,actions end
+        end
+    end
+    function farm:ReleaseMovement()
+        if self.tween then self.tween:Cancel();self.tween:Destroy();self.tween=nil end
+        if self.path then self.path:Destroy();self.path=nil end
+        if self.movementHumanoid and self.movementHumanoid.Parent then
+            self.movementHumanoid.AutoRotate=self.originalAutoRotate
+            if self.movementRoot and self.movementRoot.Parent then
+                self.movementHumanoid:MoveTo(self.movementRoot.Position)
+            end
+        end
+        self.movementRoot,self.movementHumanoid=nil,nil
+    end
+    function farm:Follow(points, params, token, chest, actions)
+        local character,root,humanoid=self:Character()
+        if not root then return false,"Character unavailable" end
+        self:ReleaseMovement()
+        self.movementRoot,self.movementHumanoid=root,humanoid
+        self.originalAutoRotate=humanoid.AutoRotate
+        local standing=self:StandingHeight(humanoid,root)
+        actions=actions or {}
+        for i=2,#points do
+            if not self:Active(token) or not chest.Parent or me.Character~=character or humanoid.Health<=0 then
+                self:ReleaseMovement();return false,"Cancelled"
+            end
+            local goal=points[i]
+            if actions[i] then
+                humanoid.AutoRotate=self.originalAutoRotate
+                humanoid:MoveTo(goal)
+                if actions[i]=="Jump" then humanoid.Jump=true end
+                local deadline=os.clock()+5
+                while self:Active(token) and me.Character==character and humanoid.Health>0 and os.clock()<deadline do
+                    local supported=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
+                    if (root.Position-goal).Magnitude<=3 and (supported or humanoid:GetState()==Enum.HumanoidStateType.Climbing) then break end
+                    run.Heartbeat:Wait()
+                end
+                if not self:Active(token) or (root.Position-goal).Magnitude>3 then
+                    self:ReleaseMovement();return false,"Jump or climb route unavailable"
+                end
+            else
+                local supported=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
+                if not supported then
+                    self:ReleaseMovement();return false,"Waiting for ground support"
+                end
+                local segment=self:GroundRoute(root.Position,goal,params)
+                if not segment then self:ReleaseMovement();return false,"Ground route changed" end
+                goal=segment[#segment]
+                humanoid.AutoRotate=false
+                local from=root.Position
+                local duration=math.max(.1,(goal-from).Magnitude/math.max(4,math.min(16,humanoid.WalkSpeed)))
+                local rotation=root.CFrame.Rotation
+                local tween=TweenService:Create(root,TweenInfo.new(duration,Enum.EasingStyle.Linear),{
+                    CFrame=CFrame.new(goal)*rotation,
+                })
+                self.tween=tween;tween:Play()
+                local began=os.clock()
+                while self:Active(token) and tween.PlaybackState==Enum.PlaybackState.Playing do
+                    if me.Character~=character or humanoid.Health<=0 or not chest.Parent then
+                        self:ReleaseMovement();return false,"Character or chest changed"
+                    end
+                    local ground=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
+                    if not ground or not self:ClearSegment(root.Position,goal,params) or os.clock()-began>duration+2 then
+                        self:ReleaseMovement();return false,"Ground support or route changed"
+                    end
+                    run.Heartbeat:Wait()
+                end
+                local arrived=self:Active(token) and (root.Position-goal).Magnitude<=2.5
+                if self.tween==tween then self.tween=nil end
+                tween:Cancel();tween:Destroy()
+                if not arrived then self:ReleaseMovement();return false,"Cancelled" end
+            end
+        end
+        self:ReleaseMovement()
+        return true
+    end
+    function farm:FindPrompt(chest)
+        local base = self:ChestBase(chest)
+        if not base then return end
+        for _,obj in ipairs(chest:GetDescendants()) do
+            if obj:IsA("ProximityPrompt") and obj.Enabled then return obj end
+        end
+        local best,nearest=nil,4
+        for _,part in ipairs(chest.Parent:GetChildren()) do
+            if part:IsA("BasePart") then
+                local prompt=part:FindFirstChildOfClass("ProximityPrompt")
+                if prompt and prompt.Enabled and (prompt.ActionText.." "..prompt.ObjectText):lower():find("peli chest",1,true) then
+                    local distance=(part.Position-base.Position).Magnitude
+                    if distance<nearest then best,nearest=prompt,distance end
+                end
+            end
+        end
+        return best
+    end
+    function farm:Peli()
+        local gui=me:FindFirstChildOfClass("PlayerGui")
+        local hud=gui and gui:FindFirstChild("HUD")
+        local main=hud and hud:FindFirstChild("Main")
+        local frame=main and main:FindFirstChild("Peli")
+        local label=frame and frame:FindFirstChildOfClass("TextLabel")
+        local value=label and label.Text:match("[%d,]+")
+        return value and tonumber((value:gsub(",","")))
+    end
+    function farm:OpenChest(chest, token)
+        local deadline=os.clock()+5
+        local prompt
+        repeat
+            if not self:Active(token) then return false,"Cancelled" end
+            if self:IsOpened(chest) then return true end
+            prompt=self:FindPrompt(chest)
+            if prompt then break end
+            if not self:Pause(.15,token) then return false,"Cancelled" end
+        until os.clock()>deadline
+        if not prompt then return false,"Chest prompt unavailable" end
+        local parent=prompt.Parent
+        local position=parent:IsA("Attachment") and parent.WorldPosition
+            or (parent:IsA("BasePart") and parent.Position)
+        local _,root=self:Character()
+        if not position or not root or (root.Position-position).Magnitude>prompt.MaxActivationDistance then
+            return false,"Outside prompt range"
+        end
+        local money=self:Peli()
+        for attempt=1,2 do
+            if not self:Active(token) or not prompt.Parent then break end
+            local ok=pcall(function()
+                self.heldPrompt=prompt
+                prompt:InputHoldBegin()
+            end)
+            if not ok then return false,"Prompt activation unavailable" end
+            local held=self:Pause(math.max(.1,prompt.HoldDuration+.15),token)
+            pcall(function() prompt:InputHoldEnd() end)
+            self.heldPrompt=nil
+            if not held then return false,"Cancelled" end
+            local untilTime=os.clock()+3
+            repeat
+                if not self:Active(token) then return false,"Cancelled" end
+                local currentMoney=self:Peli()
+                if self:IsOpened(chest) or (money and currentMoney and currentMoney>money) then return true end
+                if not self:Pause(.15,token) then return false,"Cancelled" end
+            until os.clock()>untilTime
+        end
+        return false,"Chest did not confirm opening"
+    end
+    function farm:ClearTicket()
+        if not self.ticketId or type(readfile)~="function" then return end
+        local ok,ticket=pcall(function() return HttpService:JSONDecode(readfile(ticketPath)) end)
+        if ok and ticket.id==self.ticketId then
+            if type(delfile)=="function" then pcall(delfile,ticketPath)
+            elseif type(writefile)=="function" then pcall(writefile,ticketPath,"{}") end
+        end
+        self.ticketId=nil
+    end
+    function farm:QueueResume()
+        local queue=queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+        if type(queue)~="function" or type(readfile)~="function" or type(writefile)~="function"
+            or type(isfolder)~="function" or type(makefolder)~="function" then return false end
+        local id=HttpService:GenerateGUID(false)
+        local payload={id=id,expires=os.time()+300,job=game.JobId,radius=options.Range.Value,visited=self.visited}
+        self.ticketId=id
+        local ok=pcall(function()
+            if not isfolder("Aetheris") then makefolder("Aetheris") end
+            writefile(ticketPath,HttpService:JSONEncode(payload))
+            queue(([[
+                if not game:IsLoaded() then game.Loaded:Wait() end
+                local ok,ticket=pcall(function()
+                    return game:GetService("HttpService"):JSONDecode(readfile(%q))
+                end)
+                if ok and ticket.id==%q and ticket.expires>=os.time() and ticket.job~=game.JobId then
+                    if delfile then pcall(delfile,%q) end
+                    getgenv().AetherisGPOPeliResume=ticket
+                    loadstring(game:HttpGet("https://raw.githubusercontent.com/zulquix/aetheris/main/games/gpo/gpo.lua"))()
+                end
+            ]]):format(ticketPath,id,ticketPath))
+        end)
+        if not ok then self:ClearTicket() end
+        return ok
+    end
+    function farm:FetchServers()
+        local fetch=request or http_request or (http and http.request) or (syn and syn.request)
+        local cursor,servers=nil,{}
+        for page=1,4 do
+            local url=("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true"):format(game.PlaceId)
+            if cursor then url..="&cursor="..HttpService:UrlEncode(cursor) end
+            local ok,data=pcall(function()
+                local body
+                if type(fetch)=="function" then
+                    local response=fetch({Url=url,Method="GET",Timeout=10})
+                    assert(response and response.StatusCode==200,"Server list unavailable")
+                    body=response.Body
+                else body=game:HttpGet(url) end
+                return HttpService:JSONDecode(body)
+            end)
+            if not ok or type(data)~="table" or type(data.data)~="table" then return nil,"Server list unavailable; retrying" end
+            for _,server in ipairs(data.data) do
+                if type(server.id)=="string" and server.id~=game.JobId and type(server.playing)=="number"
+                    and type(server.maxPlayers)=="number" and server.playing<server.maxPlayers
+                    and not self.visited[server.id] then table.insert(servers,server) end
+            end
+            if #servers>0 or not data.nextPageCursor or data.nextPageCursor=="" then break end
+            cursor=data.nextPageCursor
+        end
+        table.sort(servers,function(a,b) return a.playing<b.playing end)
+        return servers
+    end
+    function farm:Hop(token)
+        if not options.ServerHop.Value or not self:Active(token) then return false end
+        if os.clock()-self.lastHop<20 then return false end
+        self.lastHop=os.clock()
+        self:SetStatus("Finding another server")
+        local servers,message=self:FetchServers()
+        if not self:Active(token) or not options.ServerHop.Value then return false end
+        if not servers or #servers==0 then self:SetStatus(message or "No available server; retrying");return false end
+        local candidates,blocked=self:Candidates()
+        if #candidates>0 or blocked>0 then return false end
+        local server=servers[1]
+        self.visited[game.JobId]=os.time()
+        self.visited[server.id]=os.time()
+        local resumed=self:QueueResume()
+        self.teleportError=nil
+        self.teleporting=true
+        self:ReleaseMovement()
+        self:SetStatus("Joining another server")
+        Window:Notify("Peli Farm",resumed and "No chests left. Server hopping; farm will resume."
+            or "No chests left. Server hopping. Run the script again after joining.")
+        local ok=pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId,server.id,me) end)
+        if not ok then self.teleportError="Teleport failed" end
+        local deadline=os.clock()+15
+        while self:Active(token) and not self.teleportError and os.clock()<deadline do task.wait(.2) end
+        self.teleporting=false
+        self:ClearTicket()
+        if self:Active(token) then self:SetStatus("Teleport failed; retrying") end
+        return false
+    end
+    function farm:Run(token)
+        while self:Active(token) do
+            local _,root=self:Character()
+            if not root then
+                self:ReleaseMovement()
+                self:SetStatus("Waiting for respawn")
+                if not self:Pause(.5,token) then break end
+                continue
+            end
+            if not self.origin then
+                self.origin=root.Position
+                self.island=self:DetectIsland(root.Position)
+                options.Island:SetValue(self.island)
+                Window:Notify("Peli Farm",("Peli farm at %s started"):format(self.island))
+            end
+            local candidates,blocked=self:Candidates()
+            options.Detected:SetValue(tostring(#candidates+blocked))
+            if #candidates==0 then
+                self:ReleaseMovement()
+                if blocked>0 then
+                    self.emptySince=nil
+                    local retry=false
+                    for chest,failure in pairs(self.failures) do
+                        if self:ChestBase(chest) and failure.attempts<3 then retry=true;break end
+                    end
+                    if not retry then
+                        self:SetStatus("Paused: remaining chests are unreachable")
+                        Window:Notify("Peli Farm","Couldn't reach or open the remaining chests. Move closer and restart.")
+                        options.Enabled:SetValue(false)
+                        break
+                    end
+                    self:SetStatus("Waiting to retry blocked chests")
+                else
+                    self.emptySince=self.emptySince or os.clock()
+                    self:SetStatus("No chests in farm radius")
+                    if options.ServerHop.Value and os.clock()-self.emptySince>=6 then self:Hop(token) end
+                end
+                if not self:Pause(.5,token) then break end
+                continue
+            end
+            self.emptySince=nil
+            local chest=candidates[1].chest
+            self.target=chest
+            self:SetStatus("Planning route to chest")
+            local success,reason=false,"No clear route"
+            for attempt=1,2 do
+                if not self:Active(token) then break end
+                if not self:ChestBase(chest) or self:IsOpened(chest) then success=true;break end
+                local route,params,actions=self:PlanRoute(chest,token)
+                if route and self:Active(token) then
+                    self.lastRoute=route
+                    self:SetStatus(("Ground route to chest (%d studs)"):format(math.floor(candidates[1].distance+.5)))
+                    local moved,message=self:Follow(route,params,token,chest,actions)
+                    reason=message or reason
+                    if moved and self:Active(token) then
+                        self:SetStatus("Opening Peli chest")
+                        success,reason=self:OpenChest(chest,token)
+                        if success then break end
+                    end
+                end
+            end
+            self:ReleaseMovement()
+            if not self:Active(token) then break end
+            if success then
+                self.opened[chest]=true
+                self.failures[chest]=nil
+                self.collected+=1
+                options.Collected:SetValue(tostring(self.collected))
+                local remaining,blocked = self:Candidates()
+                options.Detected:SetValue(tostring(#remaining+blocked))
+                self:SetStatus("Chest opened")
+            else
+                local previous=self.failures[chest]
+                self.failures[chest]={attempts=(previous and previous.attempts or 0)+1,retryAt=os.clock()+10,reason=reason}
+                self:SetStatus(reason or "Chest unavailable; checking the next one")
+            end
+            self.target=nil
+            if not self:Pause(.35,token) then break end
+        end
+        self:ReleaseMovement()
+    end
+    function farm:Stop(message)
+        self.generation+=1
+        self.running=false
+        self:ReleaseMovement()
+        if self.heldPrompt then pcall(function() self.heldPrompt:InputHoldEnd() end);self.heldPrompt=nil end
+        if self.worker and self.worker~=coroutine.running() then pcall(task.cancel,self.worker) end
+        self.worker=nil;self.target=nil
+        if not self.teleporting or message then self:ClearTicket() end
+        if message then self:SetStatus(message) end
+    end
+    function farm:Start()
+        if self.dead or Window.dead or self.running or not options.Enabled.Value then return end
+        self:Stop()
+        self.running=true
+        self.origin=nil;self.emptySince=nil
+        table.clear(self.failures)
+        self:SetStatus("Detecting island")
+        local token=self.generation
+        self.worker=task.spawn(function()
+            local ok,err=pcall(function() self:Run(token) end)
+            if not ok and self:Active(token) then
+                self:SetStatus("Farm stopped")
+                Window:Notify("Peli Farm","Farm stopped: "..tostring(err))
+                options.Enabled:SetValue(false)
+            end
+            if self.generation==token then self.running=false;self.worker=nil end
+        end)
+    end
+    function farm:Destroy()
+        if self.dead then return end
+        self:Stop()
+        self.dead=true
+        if self.teleportConnection then self.teleportConnection:Disconnect() end
+    end
+    farm.teleportConnection=TeleportService.TeleportInitFailed:Connect(function(player)
+        if player==me and farm.teleporting then farm.teleportError="Teleport initialization failed" end
+    end)
+    options.Enabled:OnChanged(function(value) if value then farm:Start() else farm:Stop("Stopped") end end)
+    options.Range:OnChanged(function() farm.emptySince=nil end)
+    local _,root=farm:Character()
+    if root then options.Island:SetValue(farm:DetectIsland(root.Position)) end
+    return farm
+end
+
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
 local chestRenderer = createPeliChestESP(chestOptions)
 Window.PeliChestESP = chestRenderer
+local peliFarm = createPeliFarm(farmOptions, chestRenderer)
+Window.PeliFarm = peliFarm
 local islandRenderer = createIslandESP(islandOptions)
 Window.IslandESP = islandRenderer
 Window.ESPPreview = espPreview
@@ -1312,6 +1886,7 @@ Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     espPreview:Destroy()
     espRenderer:Destroy()
+    peliFarm:Destroy()
     chestRenderer:Destroy()
     islandRenderer:Destroy()
 end)
@@ -1424,5 +1999,14 @@ Session:AddButton({
 
 Tabs.Profiles:BuildProfiles()
 Window:LoadAutoloadConfig()
+
+local resume = getgenv and getgenv().AetherisGPOPeliResume
+if type(resume) == "table" and resume.expires and resume.expires >= os.time() then
+    getgenv().AetherisGPOPeliResume = nil
+    peliFarm.visited = type(resume.visited) == "table" and resume.visited or {}
+    farmOptions.Range:SetValue(tonumber(resume.radius) or 1000)
+    farmOptions.ServerHop:SetValue(true)
+    task.defer(function() if not Window.dead then farmOptions.Enabled:SetValue(true) end end)
+end
 
 return Window
