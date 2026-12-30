@@ -55,6 +55,7 @@ local Window = Library:CreateWindow({
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
     Combat = Window:AddTabGroup("Combat", "shield", "General"),
+    Rage = Window:AddTabGroup("Rage", "zap", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
@@ -63,6 +64,9 @@ local Tabs = {
 Tabs.Aimbot = Tabs.Combat:AddTab("Aimbot", "crosshair")
 Tabs.SilentAim = Tabs.Combat:AddTab("Silent aim", "target")
 Tabs.Triggerbot = Tabs.Combat:AddTab("Triggerbot", "zap")
+Tabs.Ragebot = Tabs.Rage:AddTab("Ragebot", "target")
+Tabs.AntiAim = Tabs.Rage:AddTab("Anti-aim", "crosshair")
+Tabs.Rage:SetFolded(true,true)
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "sun")
 Tabs.Weapons = Tabs.Visuals:AddTab("Weapons", "crosshair")
@@ -927,7 +931,8 @@ local function createESPPreview(window,page,options,environment)
     local panel=make("CanvasGroup",nil,{Name="ESPPreview",BackgroundColor3=Color3.fromRGB(4,4,4),
         BorderSizePixel=0,Size=UDim2.new(0,300,1,0),Active=true})
     preview.Panel=panel
-    round(panel,14);outline(panel,Color3.fromRGB(54,54,54),.2)
+    round(panel,14)
+    local panelStroke=outline(panel,Color3.fromRGB(54,54,54),.2)
     local background=make("Frame",panel,{Name="Background",Size=UDim2.fromScale(1,1),
         BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),ZIndex=0})
     round(background,14)
@@ -952,7 +957,7 @@ local function createESPPreview(window,page,options,environment)
     resetIcon.Position=U(5,5)
     make("Frame",panel,{Name="Divider",Position=U(14,58),Size=UDim2.new(1,-28,0,1),
         BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(39,39,39)})
-    local stage=make("Frame",panel,{Name="Stage",BackgroundTransparency=1,Position=U(12,66),
+    local stage=make("CanvasGroup",panel,{Name="Stage",BackgroundTransparency=1,Position=U(12,66),
         Size=UDim2.new(1,-24,1,-120),ClipsDescendants=true,BorderSizePixel=0})
     preview.Stage=stage
     local grid=make("Frame",stage,{Name="Grid",Size=UDim2.fromScale(1,1),BackgroundTransparency=1})
@@ -973,6 +978,130 @@ local function createESPPreview(window,page,options,environment)
         BackgroundTransparency=.48,BorderSizePixel=0,AnchorPoint=V(.5,.5),
         Position=UDim2.fromScale(.5,.86),Size=UDim2.fromScale(.48,.035)})
     round(shadow,100)
+    -- Fixed decoration pool: no instances or tweens are allocated per frame.
+    local effects=make("Frame",stage,{Name="Atmosphere",BackgroundTransparency=1,
+        Size=UDim2.fromScale(1,1),ZIndex=0,Interactable=false})
+    local bloom={}
+    for i=1,7 do
+        local layer=make("Frame",effects,{Name="Halo",BorderSizePixel=0,AnchorPoint=V(.5,.5),
+            BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=.994,
+            Position=UDim2.fromScale(.5,.46),Size=UDim2.fromScale(.42+i*.075,.42+i*.055)})
+        round(layer,1000)
+        make("UIGradient",layer,{Rotation=90,Transparency=NumberSequence.new({
+            NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.45,.25),NumberSequenceKeypoint.new(1,1)})})
+        table.insert(bloom,layer)
+    end
+    local chart=make("CanvasGroup",effects,{Name="AmbientChart",BackgroundTransparency=1,
+        Position=UDim2.fromScale(0,.17),Size=UDim2.fromScale(1,.68),GroupTransparency=.22})
+    local trace,columns={},{}
+    local samples=34
+    for i=1,samples do
+        local column=make("Frame",chart,{Name="ChartColumn",BackgroundColor3=Color3.new(1,1,1),
+            BorderSizePixel=0,BackgroundTransparency=.977,AnchorPoint=V(.5,1)})
+        make("UIGradient",column,{Rotation=90,Transparency=NumberSequence.new(.15,1)})
+        table.insert(columns,column)
+        if i<samples then
+            local haze=make("Frame",chart,{Name="TraceBloom",BackgroundColor3=Color3.new(1,1,1),
+                BorderSizePixel=0,BackgroundTransparency=.975,AnchorPoint=V(.5,.5)})
+            local line=make("Frame",chart,{Name="ChartTrace",BackgroundColor3=Color3.new(1,1,1),
+                BorderSizePixel=0,BackgroundTransparency=.81,AnchorPoint=V(.5,.5)})
+            round(haze,3);round(line,1)
+            table.insert(trace,{line=line,haze=haze})
+        end
+    end
+    local markers={}
+    for i=1,3 do
+        local halo=make("Frame",chart,{Name="ChartMarkerGlow",BackgroundColor3=Color3.new(1,1,1),
+            BackgroundTransparency=.94,BorderSizePixel=0,Size=U(11,11),AnchorPoint=V(.5,.5)})
+        round(halo,10)
+        local dot=make("Frame",chart,{Name="ChartMarker",BackgroundColor3=Color3.new(1,1,1),
+            BackgroundTransparency=.34,BorderSizePixel=0,Size=U(3,3),AnchorPoint=V(.5,.5)})
+        round(dot,3);table.insert(markers,{halo=halo,dot=dot,offset=(i-1)/3})
+    end
+    local sweep=make("Frame",effects,{Name="GridSweep",BackgroundColor3=Color3.new(1,1,1),
+        BorderSizePixel=0,BackgroundTransparency=.982,Size=UDim2.new(0,42,1,0)})
+    make("UIGradient",sweep,{Transparency=NumberSequence.new({
+        NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.5,0),NumberSequenceKeypoint.new(1,1)})})
+    local motes={}
+    for i=1,9 do
+        local mote=make("Frame",effects,{Name="Mote",BackgroundColor3=Color3.new(1,1,1),
+            BorderSizePixel=0,BackgroundTransparency=.88,Size=U(i%3==0 and 2 or 1,i%3==0 and 2 or 1)})
+        round(mote,2);table.insert(motes,{node=mote,phase=i*.61803398875%1,speed=.012+i*.001})
+    end
+    local floorRing=make("Frame",effects,{Name="FloorRing",BackgroundTransparency=1,
+        AnchorPoint=V(.5,.5),Size=UDim2.fromScale(.66,.055)})
+    round(floorRing,1000)
+    local floorStroke=outline(floorRing,Color3.fromRGB(180,180,180),.9)
+    local resetRipple=make("Frame",effects,{Name="ResetRipple",BackgroundTransparency=1,
+        AnchorPoint=V(.5,.5),Position=UDim2.fromScale(.5,.5),Visible=false})
+    round(resetRipple,1000)
+    local rippleStroke=outline(resetRipple,Color3.new(1,1,1),1)
+    preview.Effects={Root=effects,Chart=chart,Trace=trace,Columns=columns,Markers=markers,
+        Motes=motes,Sweep=sweep,Floor=floorRing,Ripple=resetRipple}
+    preview.effectTime=0;preview.effectBudget=1;preview.reveal=0;preview.resetPulse=0
+    local function chartHeight(x,t)
+        return .49+math.sin(x*7.4+t*.42)*.12
+            +math.sin(x*17.2-t*.23)*.035+math.sin(x*3.5+t*.16)*.075
+    end
+    local function chartLine(node,a,b,thickness)
+        local delta=b-a
+        node.Position=U((a.X+b.X)*.5,(a.Y+b.Y)*.5)
+        node.Size=U(delta.Magnitude+.5,thickness)
+        node.Rotation=math.deg(math.atan2(delta.Y,delta.X))
+    end
+    function preview:UpdateEffects(dt)
+        local reduced=window.navReducedMotion
+        if not reduced then self.effectTime+=dt end
+        self.effectBudget+=dt
+        local size=stage.AbsoluteSize/math.max(.01,window.scale.Scale*window.zoom.Scale)
+        local accent=window.Accent:Lerp(Color3.new(1,1,1),.45)
+        local dirty=self.effectSize~=size or self.effectAccent~=accent or self.effectReduced~=reduced
+        if reduced and not dirty then return end
+        if self.effectBudget<1/30 and not dirty then return end
+        self.effectBudget=0;self.effectSize=size;self.effectReduced=reduced
+        local t=reduced and 0 or self.effectTime
+        if self.effectAccent~=accent then
+            self.effectAccent=accent
+            for _,edge in ipairs(trace) do edge.line.BackgroundColor3=accent;edge.haze.BackgroundColor3=accent end
+            for _,column in ipairs(columns) do column.BackgroundColor3=accent end
+            for _,marker in ipairs(markers) do marker.dot.BackgroundColor3=accent;marker.halo.BackgroundColor3=accent end
+            for _,layer in ipairs(bloom) do layer.BackgroundColor3=accent end
+            floorStroke.Color=accent;rippleStroke.Color=accent
+        end
+        local width,height=size.X,size.Y*.68
+        local previous
+        for i=1,samples do
+            local x=(i-1)/(samples-1)
+            local point=V(x*width,chartHeight(x,t)*height)
+            local column=columns[i]
+            column.Position=U(point.X,height*.94)
+            column.Size=U(math.max(2,width/(samples-1)-2),math.max(1,height*.94-point.Y))
+            if previous then
+                chartLine(trace[i-1].line,previous,point,1)
+                chartLine(trace[i-1].haze,previous,point,4)
+            end
+            previous=point
+        end
+        for _,marker in ipairs(markers) do
+            local x=(marker.offset+t*.035)%1
+            local point=U(x*width,chartHeight(x,t)*height)
+            marker.dot.Position=point;marker.halo.Position=point
+            marker.halo.BackgroundTransparency=.94+.025*math.sin(t*1.1+marker.offset*6)
+        end
+        sweep.Position=UDim2.new((t*.035)%1,-42,0,0)
+        for i,mote in ipairs(motes) do
+            local x=(mote.phase+.025*math.sin(t*.18+i))%1
+            local y=(mote.phase*1.7-t*mote.speed)%1
+            mote.node.Position=UDim2.fromScale(x,y)
+            mote.node.BackgroundTransparency=.87+.09*(.5+.5*math.sin(t*.7+i))
+        end
+        local energy=self.dragging and 1 or self.hovered and .6 or .15
+        local breath=reduced and 0 or math.sin(t*.7)*.0015
+        for i,layer in ipairs(bloom) do
+            layer.BackgroundTransparency=.993-i*.00045-energy*.0018+breath
+        end
+        floorStroke.Transparency=.91+(reduced and 0 or .025*math.sin(t*.8))
+    end
     local function viewport(name,z)
         return make("ViewportFrame",stage,{Name=name,BackgroundTransparency=1,BorderSizePixel=0,
             Size=UDim2.fromScale(1,1),Ambient=Color3.fromRGB(169,173,181),
@@ -1080,6 +1209,7 @@ local function createESPPreview(window,page,options,environment)
     function preview:Reset()
         self.targetYaw=-.24;self.targetPitch=0;self.targetZoom=1
         self.offscreen=false;self.teammate=false;self.distance=24;self.healthRatio=nil;self.dragging=nil
+        self.resetPulse=1
     end
     function preview:Rotate(dx,dy)
         self.targetYaw+=dx*.009
@@ -1119,6 +1249,7 @@ local function createESPPreview(window,page,options,environment)
             model.Parent=world
             self.model=model;actor.Character=model
             local bounds,size=model:GetBoundingBox()
+            self.floorY=bounds.Position.Y-size.Y*.5
             self.center=bounds.Position;self.baseDistance=math.max(size.Y/(2*math.tan(math.rad(19)))*1.75,size.X*2.15)
             self.rim=model:Clone();self.fill=model:Clone()
             sanitize(self.rim,true);sanitize(self.fill,true)
@@ -1134,11 +1265,27 @@ local function createESPPreview(window,page,options,environment)
         if not self:IsVisible() then
             self.dragging=nil
             if self.active then renderer:Clear();hideChams() end
-            self.active=false
+            self.active=false;self.reveal=0;self.hovered=false
+            stage.GroupTransparency=1
             return
         end
+        if not self.active then self.effectBudget=1 end
         self.active=true
         dt=math.clamp(dt or 1/60,0,.1)
+        local reduced=window.navReducedMotion
+        self.reveal=reduced and 1 or self.reveal+(1-self.reveal)*(1-math.exp(-dt*13))
+        if self.reveal>.999 then self.reveal=1 end
+        stage.GroupTransparency=1-self.reveal
+        stage.Position=U(12,66+9*(1-self.reveal))
+        self:UpdateEffects(dt)
+        panelStroke.Transparency=self.hovered and .05 or .2
+        if self.resetPulse>0 then
+            self.resetPulse=reduced and 0 or math.max(0,self.resetPulse-dt*1.8)
+            local progress=1-self.resetPulse
+            resetRipple.Visible=self.resetPulse>0
+            resetRipple.Size=U(projection.ViewportSize.X*(.15+progress*.9),projection.ViewportSize.Y*(.12+progress*.7))
+            rippleStroke.Transparency=1-self.resetPulse*.08
+        else resetRipple.Visible=false end
         local follow=window.navReducedMotion and 1 or 1-math.exp(-dt*15)
         self.yaw+=(self.targetYaw-self.yaw)*follow
         self.pitch+=(self.targetPitch-self.pitch)*follow
@@ -1146,14 +1293,22 @@ local function createESPPreview(window,page,options,environment)
         local effective=math.max(.01,window.scale.Scale*window.zoom.Scale)
         projection.ViewportSize=stage.AbsoluteSize/effective
         if self.model then
-            local idle=window.navReducedMotion and 0 or math.sin(os.clock()*1.25)*.025
-            local pose=CFrame.new(0,idle,0)*CFrame.Angles(self.pitch,self.yaw,0)
+            local t=self.effectTime
+            local idle=reduced and 0 or math.sin(t*1.25)*.025
+            local idleYaw=(reduced or self.dragging) and 0 or math.sin(t*.55)*.022
+            local idlePitch=(reduced or self.dragging) and 0 or math.sin(t*.8)*.006
+            local pose=CFrame.new(0,idle,0)*CFrame.Angles(self.pitch+idlePitch,self.yaw+idleYaw,0)
             self.model:PivotTo(pose)
             if options.Enabled.Value and options.Chams.Value then self.rim:PivotTo(pose);self.fill:PivotTo(pose) end
             local center=self.center+Vector3.new(0,idle,0)
             local shift=self.offscreen and self.baseDistance*1.5 or 0
             camera.CFrame=CFrame.lookAt(center+Vector3.new(shift,.2,-self.baseDistance*self.zoom),center+Vector3.new(shift,0,0))
             projection.CFrame=camera.CFrame
+            local floor=projection:WorldToViewportPoint(Vector3.new(0,(self.floorY or -2.5)+idle,0))
+            shadow.Position=U(floor.X,floor.Y+3)
+            shadow.Size=U(projection.ViewportSize.X*.55/self.zoom,math.max(5,projection.ViewportSize.Y*.025/self.zoom))
+            floorRing.Position=U(floor.X,floor.Y+3)
+            floorRing.Size=U(projection.ViewportSize.X*.7/self.zoom,projection.ViewportSize.Y*.05/self.zoom)
             local root=self.model.HumanoidRootPart
             observerRoot.Position=root.Position+Vector3.new(0,0,self.distance)
             local humanoid=self.model:FindFirstChildOfClass("Humanoid")
@@ -1168,6 +1323,8 @@ local function createESPPreview(window,page,options,environment)
             or (self.teammate and options.TeamCheck.Value and "Hidden by team check")
             or (self.distance>options.Range.Value and "Hidden by max distance") or "Previewing current settings"
     end
+    watch(capture.MouseEnter,function() preview.hovered=true end)
+    watch(capture.MouseLeave,function() preview.hovered=false end)
     watch(reset.Activated,function() preview:Reset();if not preview.model then preview:LoadAvatar() end end)
     watch(reset.MouseEnter,function() window:animate(reset,{BackgroundTransparency=.15,Rotation=-20},.14) end)
     watch(reset.MouseLeave,function() window:animate(reset,{BackgroundTransparency=1,Rotation=0},.2) end)
