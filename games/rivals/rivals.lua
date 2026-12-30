@@ -54,14 +54,16 @@ local Window = Library:CreateWindow({
 
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
-    Combat = Window:AddTab("Combat", "crosshair", "General"),
+    Aimbot = Window:AddTab("Aimbot", "crosshair", "General"),
+    SilentAim = Window:AddTab("Silent aim", "target", "General"),
+    Triggerbot = Window:AddTab("Triggerbot", "zap", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
 
 Tabs.Home:BuildHome()
 
-local Aim = Tabs.Combat:AddLeftSection("Aim settings", "crosshair")
+local Aim = Tabs.Aimbot:AddLeftSection("Aim settings", "crosshair")
 
 local assist = Aim:AddToggle("AimAssist", { Text = "Aim assist", Default = false })
 local aimPart = Aim:AddDropdown("AimPart", {
@@ -94,7 +96,7 @@ local shake = Aim:AddToggle("AimShake", {
     Text = "Camera shake", Default = false, Tooltip = "Adds subtle motion while following a target.",
 })
 
-local Silent = Tabs.Combat:AddRightSection("Silent aim", "target")
+local Silent = Tabs.SilentAim:AddLeftSection("Silent aim", "target")
 local silent = Silent:AddToggle("SilentAim", {
     Text = "Silent aim", Default = false,
     Tooltip = "Redirects shot aim without moving the camera. Uses the silent aim FOV and visibility settings below.",
@@ -117,7 +119,33 @@ local silentFov = Silent:AddSlider("SilentAimFOV", {
 })
 local showSilentFov = Silent:AddToggle("ShowSilentAimFOV", { Text = "Show FOV circle", Default = true })
 
-local Crosshair = Tabs.Combat:AddRightSection("Crosshair", "target")
+local Trigger = Tabs.Triggerbot:AddLeftSection("Triggerbot", "zap")
+local TriggerTiming = Tabs.Triggerbot:AddRightSection("Timing", "timer")
+local trigger = Trigger:AddToggle("Triggerbot", { Text = "Triggerbot", Default = false })
+local triggerActivation = Trigger:AddKeybind("TriggerKey", {
+    Text = "Activation", Default = Enum.KeyCode.LeftAlt,
+    Mode = "Hold", ShowInTray = true, TrayText = "Triggerbot",
+    Tooltip = "Hold Left Alt by default. Use the arrow for Hold, Toggle or Always.",
+})
+local triggerTeamCheck = Trigger:AddToggle("TriggerTeamCheck", {
+    Text = "Team check", Default = true,
+})
+local triggerPart = Trigger:AddDropdown("TriggerHitPart", {
+    Text = "Hit part", Values = { "Any", "Head", "Torso" }, Default = "Any",
+})
+local triggerRange = Trigger:AddSlider("TriggerRange", {
+    Text = "Range", Min = 25, Max = 2000, Default = 1000, Suffix = " studs",
+})
+local triggerDelay = TriggerTiming:AddSlider("TriggerDelay", {
+    Text = "Reaction delay", Min = 0, Max = 500, Default = 100, Suffix = " ms",
+    Tooltip = "Time the crosshair must stay on the same target before firing.",
+})
+local triggerInterval = TriggerTiming:AddSlider("TriggerInterval", {
+    Text = "Fire interval", Min = 50, Max = 1000, Default = 150, Suffix = " ms",
+    Tooltip = "Minimum time between clicks while the crosshair remains on a target.",
+})
+
+local Crosshair = Tabs.Aimbot:AddRightSection("Crosshair", "target")
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
 local style = Crosshair:AddDropdown("CrosshairStyle", {
@@ -491,7 +519,113 @@ silent:OnChanged(function(enabled)
     syncSilentAim()
 end)
 
+local function createTriggerTimer()
+    local timer = { player = nil, character = nil, since = 0, nextClick = 0 }
+    function timer:Reset(clearCooldown)
+        self.player,self.character,self.since = nil,nil,0
+        if clearCooldown then self.nextClick = 0 end
+    end
+    function timer:Ready(now, player, character, delay, interval)
+        if not player or not character then self:Reset(false) return false end
+        if self.player ~= player or self.character ~= character then
+            self.player,self.character,self.since = player,character,now
+        end
+        if now-self.since < delay or now < self.nextClick then return false end
+        self.nextClick = now+interval
+        return true
+    end
+    return timer
+end
+
+local function triggerPartMatches(part, selection)
+    if selection == "Any" then return true end
+    local name = part.Name
+    if selection == "Head" then return name == "Head" or name == "HitboxHead" end
+    return name == "Torso" or name == "UpperTorso" or name == "LowerTorso"
+        or name == "HumanoidRootPart" or name == "HitboxBody"
+end
+
+local triggerRay = RaycastParams.new()
+triggerRay.FilterType = Enum.RaycastFilterType.Exclude
+triggerRay.IgnoreWater = true
+local function findTriggerTarget(camera, character)
+    triggerRay.FilterDescendantsInstances = {character,camera}
+    local center = camera.ViewportSize*.5
+    local unitRay = camera:ViewportPointToRay(center.X,center.Y)
+    local hit = workspace:Raycast(unitRay.Origin,unitRay.Direction*triggerRange.Value,triggerRay)
+    if not hit or not triggerPartMatches(hit.Instance,triggerPart.Value) then return end
+    for _,other in ipairs(players:GetPlayers()) do
+        local targetCharacter = other.Character
+        if targetCharacter and hit.Instance:IsDescendantOf(targetCharacter)
+            and targetAllowed(other,triggerTeamCheck.Value) then
+            local humanoid = targetCharacter:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.Health > 0 then return other,targetCharacter end
+        end
+    end
+end
+
+local triggerTimer = createTriggerTimer()
+local clickMouse = mouse1click
+local function triggerActive()
+    if triggerActivation.Mode == "Hold" then
+        local key = triggerActivation.Value
+        local held
+        if key.EnumType == Enum.KeyCode and key ~= Enum.KeyCode.Unknown then
+            held = input:IsKeyDown(key)
+        elseif key == Enum.UserInputType.MouseButton1 or key == Enum.UserInputType.MouseButton2
+            or key == Enum.UserInputType.MouseButton3 then
+            held = input:IsMouseButtonPressed(key)
+        end
+        if held ~= nil and held ~= triggerActivation.Active then triggerActivation:activate(held) end
+    end
+    return triggerActivation.Active
+end
+
+local function updateTrigger(now)
+    local camera,character = workspace.CurrentCamera,me.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if Window.dead or Window.blurred or (Window.visible and not Window.minimized)
+        or not trigger.Value or Window.listening or input:GetFocusedTextBox()
+        or not camera or not humanoid or humanoid.Health <= 0
+        or input.MouseBehavior ~= Enum.MouseBehavior.LockCenter
+        or input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        or not triggerActive() then
+        triggerTimer:Reset(false)
+        return
+    end
+    local fighter = fighterController and fighterController.LocalFighter
+    if not fighter or not fighter.IsLocalPlayer or not fighter.EquippedItem
+        or not cameraController or cameraController.IsFrozen
+        or cameraController._current_subject ~= fighter then
+        triggerTimer:Reset(false)
+        return
+    end
+    local state = cameraController.CameraState:GetPublicState()
+    if state ~= "FirstPerson" and state ~= "ThirdPerson"
+        and state ~= "ThirdPersonMirrored" and state ~= "ThirdPersonUnlockedMouse" then
+        triggerTimer:Reset(false)
+        return
+    end
+    local player,targetCharacter = findTriggerTarget(camera,character)
+    if triggerTimer:Ready(now,player,targetCharacter,triggerDelay.Value/1000,triggerInterval.Value/1000) then
+        local ok,err = pcall(clickMouse)
+        if not ok then
+            trigger:SetValue(false)
+            warn("Aetheris Rivals: triggerbot input failed.",err)
+            Window:Notify("Triggerbot disabled","The click could not be sent. See output for details.",4)
+        end
+    end
+end
+trigger:OnChanged(function(enabled)
+    triggerTimer:Reset(true)
+    if enabled and type(clickMouse) ~= "function" then
+        trigger:SetValue(false)
+        Window:Notify("Triggerbot unavailable","This runtime does not support simulated mouse clicks.",4)
+    end
+end)
+
 local function updateAim(dt)
+    updateTrigger(os.clock())
     syncSilentAim()
     local camera = workspace.CurrentCamera
     local character = me.Character
@@ -523,6 +657,7 @@ run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,updateAim)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     detachSilentAim()
+    triggerTimer:Reset(true)
     reticle:Destroy()
     locked = nil
 end)
