@@ -62,7 +62,6 @@ local Tabs = {
 Tabs.Home:BuildHome()
 
 local Aim = Tabs.Combat:AddLeftSection("Aim settings", "crosshair")
-local Crosshair = Tabs.Combat:AddRightSection("Crosshair", "target")
 
 local assist = Aim:AddToggle("AimAssist", { Text = "Aim assist", Default = false })
 local aimPart = Aim:AddDropdown("AimPart", {
@@ -95,7 +94,7 @@ local shake = Aim:AddToggle("AimShake", {
     Text = "Camera shake", Default = false, Tooltip = "Adds subtle motion while following a target.",
 })
 
-local Silent = Tabs.Combat:AddLeftSection("Silent aim", "target")
+local Silent = Tabs.Combat:AddRightSection("Silent aim", "target")
 local silent = Silent:AddToggle("SilentAim", {
     Text = "Silent aim", Default = false,
     Tooltip = "Redirects shot aim without moving the camera. Uses the silent aim FOV and visibility settings below.",
@@ -117,6 +116,8 @@ local silentFov = Silent:AddSlider("SilentAimFOV", {
     Tooltip = "Independent targeting radius as a percentage of screen height. Shown by the blue circle.",
 })
 local showSilentFov = Silent:AddToggle("ShowSilentAimFOV", { Text = "Show FOV circle", Default = true })
+
+local Crosshair = Tabs.Combat:AddRightSection("Crosshair", "target")
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
 local style = Crosshair:AddDropdown("CrosshairStyle", {
