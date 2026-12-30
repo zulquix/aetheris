@@ -44,12 +44,13 @@ local Window = Library:CreateWindow({
 
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
-    Combat = Window:AddTabGroup("Combat", "shield", "General"),
+    Main = Window:AddTabGroup("Main", "layers", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
 
+Tabs.YenFarm = Tabs.Main:AddTab("Yen farm", "layers")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "layers")
 Tabs.Visuals:SetFolded(true,true)
