@@ -51,6 +51,7 @@ local Tabs = {
 }
 
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
+Tabs.World = Tabs.Visuals:AddTab("World", "layers")
 Tabs.Visuals:SetFolded(true,true)
 
 Tabs.Home:BuildHome()
@@ -59,7 +60,6 @@ local espOptions = {}
 do
     local PlayerESP = Tabs.Player:AddLeftSection("Player ESP", "user")
     espOptions.Enabled = PlayerESP:AddToggle("PlayerESP", { Text = "Enable ESP", Default = false })
-    espOptions.TeamCheck = PlayerESP:AddToggle("ESPTeamCheck", { Text = "Team check", Default = true })
     espOptions.Box = PlayerESP:AddToggle("ESPBox", { Text = "Box", Default = true })
     espOptions.BoxStyle = PlayerESP:AddDropdown("ESPBoxStyle", { Text = "Box style", Values = { "Corners", "Outline" }, Default = "Corners" })
     espOptions.Fill = PlayerESP:AddToggle("ESPBoxFill", { Text = "Box fill", Default = false })
@@ -82,6 +82,18 @@ do
     })
     espOptions.Range = Appearance:AddSlider("ESPRange", {
         Text = "Max distance", Min = 100, Max = 5000, Default = 2500, Suffix = " studs",
+    })
+end
+
+local chestOptions = {}
+do
+    local Chests = Tabs.World:AddLeftSection("Peli chests", "layers")
+    chestOptions.Enabled = Chests:AddToggle("PeliChestESP", {
+        Text = "Peli chest ESP", Default = false,
+    })
+    chestOptions.Range = Chests:AddSlider("PeliChestRange", {
+        Text = "Max distance", Min = 50, Max = 10000, Default = 2500,
+        Increment = 50, Suffix = " studs",
     })
 end
 
@@ -225,10 +237,7 @@ local function createPlayerESP(options,environment)
         return e
     end
     local function eligible(other)
-        if other==me then return false end
-        if not options.TeamCheck.Value then return true end
-        if environment.IsTeammate then return not environment.IsTeammate(other) end
-        return not (me.Team and other.Team and not me.Neutral and not other.Neutral and me.Team==other.Team)
+        return other~=me
     end
     local function bodyBounds(character,root)
         local minimum=Vector3.new(math.huge,math.huge,math.huge)
@@ -474,7 +483,7 @@ end
 local function createESPPreview(window,page,options,environment)
     environment=environment or {}
     local preview={dead=false,events={},generation=0,yaw=-.24,targetYaw=-.24,
-        pitch=0,targetPitch=0,zoom=1,targetZoom=1,distance=24,teammate=false,offscreen=false}
+        pitch=0,targetPitch=0,zoom=1,targetZoom=1,distance=24,offscreen=false}
     local U,V=UDim2.fromOffset,Vector2.new
     local function make(class,parent,props)
         local node=Instance.new(class)
@@ -762,7 +771,6 @@ local function createESPPreview(window,page,options,environment)
         end
     end
     local renderer=createPlayerESP(options,{Window=window,Players=roster,LocalPlayer=observer,
-        IsTeammate=function() return preview.teammate end,
         GetWeaponName=function()
             local character=me.Character
             local tool=character and character:FindFirstChildOfClass("Tool")
@@ -777,7 +785,7 @@ local function createESPPreview(window,page,options,environment)
     end
     function preview:Reset()
         self.targetYaw=-.24;self.targetPitch=0;self.targetZoom=1
-        self.offscreen=false;self.teammate=false;self.distance=24;self.healthRatio=nil;self.dragging=nil
+        self.offscreen=false;self.distance=24;self.healthRatio=nil;self.dragging=nil
         self.resetPulse=1
     end
     function preview:Rotate(dx,dy)
@@ -887,7 +895,6 @@ local function createESPPreview(window,page,options,environment)
             renderer:Update(dt)
         end
         stateLabel.Text=not options.Enabled.Value and "ESP disabled"
-            or (self.teammate and options.TeamCheck.Value and "Hidden by team check")
             or (self.distance>options.Range.Value and "Hidden by max distance") or "Previewing current settings"
     end
     watch(capture.MouseEnter,function() preview.hovered=true end)
@@ -940,23 +947,139 @@ local function createESPPreview(window,page,options,environment)
     return preview
 end
 
+local function createPeliChestESP(options)
+    local renderer = { entries = {}, events = {}, dead = false }
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AetherisGPOPeliChestESP"
+    gui.ResetOnSpawn = false
+    gui.ScreenInsets = Enum.ScreenInsets.None
+    gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.DisplayOrder = Window.gui.DisplayOrder - 2
+    gui.Enabled = options.Enabled.Value
+    gui.Parent = Window.gui.Parent
+    renderer.gui = gui
+
+    local function track(chest)
+        if renderer.dead or not chest:IsA("Model") or chest.Name ~= "Chest" then return end
+        if not chest.Parent or chest.Parent.Name ~= "Env" or chest.Parent.Parent ~= workspace then return end
+        if not renderer.entries[chest] then renderer.entries[chest] = {} end
+    end
+    local function remove(chest)
+        local entry = renderer.entries[chest]
+        if not entry then return end
+        if entry.label then entry.label:Destroy() end
+        renderer.entries[chest] = nil
+    end
+    local function scan()
+        local env = workspace:FindFirstChild("Env")
+        if env then
+            for _,chest in ipairs(env:GetChildren()) do track(chest) end
+        end
+    end
+    local function watch(signal, callback)
+        table.insert(renderer.events, signal:Connect(callback))
+    end
+    watch(workspace.DescendantAdded, function(object)
+        track(object)
+    end)
+    watch(workspace.DescendantRemoving, function(object)
+        if renderer.entries[object] then remove(object) end
+    end)
+    scan()
+
+    local function makeLabel()
+        local label = Instance.new("TextLabel")
+        label.Name = "PeliChest"
+        label.AnchorPoint = Vector2.new(.5, 1)
+        label.Size = UDim2.fromOffset(160, 42)
+        label.BackgroundTransparency = 1
+        label.BorderSizePixel = 0
+        label.FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.SemiBold)
+        label.TextSize = 13
+        label.TextColor3 = Color3.fromRGB(245, 204, 112)
+        label.TextStrokeColor3 = Color3.new()
+        label.TextStrokeTransparency = .15
+        label.Visible = false
+        label.Parent = gui
+        return label
+    end
+    function renderer:Clear()
+        for _,entry in pairs(self.entries) do
+            if entry.label then entry.label:Destroy(); entry.label = nil end
+        end
+    end
+    function renderer:Update()
+        if self.dead or Window.dead then return end
+        gui.Enabled = options.Enabled.Value
+        if not gui.Enabled then return end
+        local camera = workspace.CurrentCamera
+        local root = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        local origin = root and root.Position or (camera and camera.CFrame.Position)
+        for chest,entry in pairs(self.entries) do
+            local env = chest.Parent
+            if not env or env.Name ~= "Env" or env.Parent ~= workspace then
+                remove(chest)
+                continue
+            end
+            local bottom = chest:FindFirstChild("BottomBase")
+            local top = chest:FindFirstChild("TopBase")
+            local valid = camera and origin and bottom and bottom:IsA("BasePart")
+                and top and top:IsA("BasePart") and (bottom.Transparency < 1 or top.Transparency < 1)
+            local distance = valid and (origin - bottom.Position).Magnitude or math.huge
+            if not valid or distance > options.Range.Value then
+                if entry.label then entry.label.Visible = false end
+                continue
+            end
+            local point,onScreen = camera:WorldToViewportPoint(top.Position + Vector3.new(0, 2.5, 0))
+            if onScreen and point.Z > 0 then
+                entry.label = entry.label or makeLabel()
+                entry.label.Text = ("Peli chest\n%d studs"):format(math.floor(distance + .5))
+                entry.label.Position = UDim2.fromOffset(point.X, point.Y)
+                entry.label.Visible = true
+            elseif entry.label then
+                entry.label.Visible = false
+            end
+        end
+    end
+    function renderer:Destroy()
+        if self.dead then return end
+        self.dead = true
+        for _,event in ipairs(self.events) do event:Disconnect() end
+        table.clear(self.events)
+        self:Clear()
+        table.clear(self.entries)
+        gui:Destroy()
+    end
+    options.Enabled:OnChanged(function(enabled)
+        if renderer.dead then return end
+        gui.Enabled = enabled
+        if enabled then scan(); renderer:Update() else renderer:Clear() end
+    end)
+    options.Range:OnChanged(function() renderer:Update() end)
+    return renderer
+end
+
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
+local chestRenderer = createPeliChestESP(chestOptions)
+Window.PeliChestESP = chestRenderer
 Window.ESPPreview = espPreview
 Window.PlayerESP = espRenderer
 espOptions.Enabled:OnChanged(function(enabled) if not enabled then espRenderer:Clear() end end)
-espOptions.TeamCheck:OnChanged(function() espRenderer:Clear() end)
 espOptions.Chams:OnChanged(function(enabled) if not enabled then espRenderer:ClearHighlights() end end)
 
 local step = "AetherisGPO_" .. game:GetService("HttpService"):GenerateGUID(false)
 run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,function(dt)
     espPreview:Update(dt)
     espRenderer:Update(dt)
+    chestRenderer:Update()
 end)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
     espPreview:Destroy()
     espRenderer:Destroy()
+    chestRenderer:Destroy()
 end)
 
 local Menu = Tabs.Preferences:AddLeftSection("Menu", "layout-grid")
