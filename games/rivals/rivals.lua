@@ -65,6 +65,10 @@ local Aim = Tabs.Combat:AddLeftSection("Aim settings", "crosshair")
 local Crosshair = Tabs.Combat:AddRightSection("Crosshair", "target")
 
 local assist = Aim:AddToggle("AimAssist", { Text = "Aim assist", Default = false })
+local aimPart = Aim:AddDropdown("AimPart", {
+    Text = "Aim part", Values = { "Head", "Torso", "HumanoidRootPart" }, Default = "Head",
+    Tooltip = "Choose the body part to follow. Torso supports both R6 and R15 characters.",
+})
 local activation = Aim:AddKeybind("AimKey", {
     Text = "Aim mode", Default = Enum.UserInputType.MouseButton2,
     Mode = "Hold", ShowInTray = true, TrayText = "Aim assist",
@@ -72,7 +76,7 @@ local activation = Aim:AddKeybind("AimKey", {
 })
 local visibility = Aim:AddToggle("AimVisibility", {
     Text = "Visibility check", Default = true,
-    Tooltip = "Only follow targets with a clear line of sight from the camera to the torso.",
+    Tooltip = "Only follow targets with a clear line of sight from the camera to the selected aim part.",
 })
 local fov = Aim:AddSlider("AimFOV", {
     Text = "Aim FOV", Min = 1, Max = 50, Default = 18, Suffix = "%",
@@ -85,6 +89,15 @@ local smooth = Aim:AddSlider("LockSmoothness", {
 })
 local shake = Aim:AddToggle("AimShake", {
     Text = "Camera shake", Default = false, Tooltip = "Adds subtle motion while following a target.",
+})
+
+local Silent = Tabs.Combat:AddLeftSection("Silent aim", "target")
+local silent = Silent:AddToggle("SilentAim", {
+    Text = "Silent aim", Default = false,
+    Tooltip = "Redirects shot aim without moving the camera. Uses Aim FOV and visibility check above.",
+})
+local silentPart = Silent:AddDropdown("SilentAimPart", {
+    Text = "Hit part", Values = { "Head", "Torso", "HumanoidRootPart" }, Default = "Head",
 })
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
@@ -126,10 +139,10 @@ local function drawFov()
     if Window.dead then return end
     local diameter = 2 * radiusFraction()
     circle.Size = UDim2.fromScale(diameter,diameter)
-    circle.Visible = assist.Value and showFov.Value
+    circle.Visible = (assist.Value or silent.Value) and showFov.Value
     rim.Color = color.Value
 end
-for _,control in ipairs({assist,fov,showFov}) do
+for _,control in ipairs({assist,silent,fov,showFov}) do
     control:OnChanged(drawFov)
 end
 
@@ -265,11 +278,22 @@ local function applyAim(camera, goal, alpha)
     return false
 end
 
-local function candidate(camera, other, limit)
+local function resolveAimPart(character, selection)
+    if not character then return end
+    local part
+    if selection == "Torso" then
+        part = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+    else
+        part = character:FindFirstChild(selection)
+    end
+    if part and part:IsA("BasePart") then return part end
+end
+
+local function candidate(camera, other, limit, selection)
     if other == me or (me.Team and not me.Neutral and not other.Neutral and me.Team == other.Team) then return end
     local character = other.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local body = character and (character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso") or character:FindFirstChild("HumanoidRootPart"))
+    local body = resolveAimPart(character,selection or aimPart.Value)
     if not humanoid or humanoid.Health <= 0 or not body or not body:IsA("BasePart") then return end
     local pos = body.Position
     local screen, visible = camera:WorldToViewportPoint(pos)
@@ -302,6 +326,8 @@ local function findTarget(camera)
     return best
 end
 
+aimPart:OnChanged(function() locked = nil end)
+
 local function blend(amount,dt)
     if amount <= 0 then return 1 end
     return 1-math.exp(-dt/(.45*(amount/10)^2))
@@ -316,7 +342,107 @@ local function lockActive()
     return activation.Active
 end
 
+-- Override only this fighter's camera-data input. The original method still
+-- performs its own raycast and builds the result; no camera or remotes are replaced.
+local function installSilentAim(fighter, getScreenPoint)
+    local inherited = fighter.GetCameraData
+    local previous = rawget(fighter,"GetCameraData")
+    if type(inherited) ~= "function" then return end
+    local wrapper
+    wrapper = function(self, ...)
+        if self ~= fighter then return inherited(self,...) end
+        local point = getScreenPoint()
+        if not point then return inherited(self,...) end
+        local proxy = setmetatable({
+            GetMouseLocation = function() return point end,
+        }, { __index = self, __newindex = self })
+        return inherited(proxy,...)
+    end
+    fighter.GetCameraData = wrapper
+    local removed = false
+    return function()
+        if removed then return end
+        removed = true
+        if rawget(fighter,"GetCameraData") == wrapper then
+            fighter.GetCameraData = previous
+        end
+    end
+end
+
+local fighterController
+do
+    local controllers = me.PlayerScripts:FindFirstChild("Controllers")
+    local module = controllers and controllers:FindFirstChild("FighterController")
+    local ok, result = pcall(function()
+        assert(module,"FighterController module not found")
+        return require(module)
+    end)
+    if ok and type(result) == "table" then
+        fighterController = result
+    else
+        warn("Aetheris Rivals: silent aim unavailable.",result)
+    end
+end
+
+local function silentScreenPoint()
+    local camera, character = workspace.CurrentCamera, me.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if Window.dead or Window.blurred or (Window.visible and not Window.minimized)
+        or not silent.Value or Window.listening or input:GetFocusedTextBox()
+        or not camera or not humanoid or humanoid.Health <= 0
+        or (camera.CameraSubject and camera.CameraSubject:IsA("Humanoid") and camera.CameraSubject ~= humanoid)
+        or (cameraController and cameraController.IsFrozen) then return end
+    if camera.CameraType == Enum.CameraType.Scriptable then
+        local subject = cameraController and cameraController._current_subject
+        local state = cameraController and cameraController.CameraState:GetPublicState()
+        if not subject or not subject.IsLocalPlayer
+            or (state ~= "FirstPerson" and state ~= "ThirdPerson"
+                and state ~= "ThirdPersonMirrored" and state ~= "ThirdPersonUnlockedMouse") then return end
+    elseif camera.CameraType ~= Enum.CameraType.Custom then
+        return
+    end
+    ray.FilterDescendantsInstances = {character,camera}
+    local point, limit = nil, camera.ViewportSize.Y*radiusFraction()
+    for _,other in ipairs(players:GetPlayers()) do
+        local position, distance = candidate(camera,other,limit,silentPart.Value)
+        if position then point,limit = position,distance end
+    end
+    if not point then return end
+    -- GetMouseLocation is in screen coordinates, while FOV uses viewport coordinates.
+    local screen, visible = camera:WorldToScreenPoint(point)
+    if visible and screen.Z > 0 then return Vector2.new(screen.X,screen.Y) end
+end
+
+local silentFighter, removeSilentAim
+local function detachSilentAim()
+    if removeSilentAim then removeSilentAim() end
+    silentFighter,removeSilentAim = nil,nil
+end
+local function syncSilentAim()
+    local fighter = silent.Value and fighterController and fighterController.LocalFighter or nil
+    if fighter == silentFighter then return end
+    detachSilentAim()
+    if fighter and fighter.IsLocalPlayer then
+        removeSilentAim = installSilentAim(fighter,silentScreenPoint)
+        if removeSilentAim then
+            silentFighter = fighter
+        else
+            silent:SetValue(false)
+            Window:Notify("Silent aim unavailable","The current fighter has no supported camera-data method.",4)
+        end
+    end
+end
+silent:OnChanged(function(enabled)
+    if enabled and not fighterController then
+        silent:SetValue(false)
+        Window:Notify("Silent aim unavailable","FighterController could not be loaded. See output for details.",4)
+        return
+    end
+    syncSilentAim()
+end)
+
 local function updateAim(dt)
+    syncSilentAim()
     local camera = workspace.CurrentCamera
     local character = me.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -346,6 +472,7 @@ local step = "AetherisRivals_"..game:GetService("HttpService"):GenerateGUID(fals
 run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,updateAim)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
+    detachSilentAim()
     reticle:Destroy()
     locked = nil
 end)
