@@ -409,25 +409,31 @@ function Window:Notify(title,msg,seconds)
 end
 local function tipPosition(row,origin,sz,width,height,x)
     local a,b=row.AbsolutePosition-origin,row.AbsoluteSize
-    local right=a.X+b.X+10
-    local top=a.Y-height-9
-    local left=math.floor(x-width/2)
-    if right+width<=sz.X-8 then
-        left,top=right,a.Y+(b.Y-height)/2
-    elseif top<8 then
-        top=a.Y+b.Y+9
+    local anchor=math.clamp(x,a.X,a.X+b.X)
+    local left=math.floor(anchor+10)
+    local top=a.Y+b.Y+6
+    if left+width>sz.X-8 then
+        left=math.floor(anchor-width-10)
+    end
+    if top+height>sz.Y-8 then
+        top=a.Y-height-6
     end
     return math.clamp(math.floor(left),8,sz.X-width-8),math.clamp(math.floor(top),8,sz.Y-height-8)
 end
 
 function Window:tip(o,txt)
     if not txt or txt=="" then return end
+    local hoverX
     local function leave()
         if self.tipOwner~=o or self.dead then return end
         self.tipOwner=nil
         self.tooltip.Visible=false
     end
+    o.MouseMoved:Connect(function(x)
+        if self.tipOwner==o then hoverX=x end
+    end)
     o.MouseEnter:Connect(function(xAtEnter)
+        hoverX=xAtEnter
         if self.dead or self.popup or not self.visible or self.minimized then return end
         local t=self.tooltip
         t.Visible=false
@@ -458,7 +464,8 @@ function Window:tip(o,txt)
             local width=math.min(limit,math.ceil(bounds.X)+3)+24
             local height=math.min(sz.Y-16,math.max(30,math.ceil(bounds.Y)+16))
             local origin=self.host.AbsolutePosition
-            local x,y=tipPosition(o,origin,sz,width,height,xAtEnter-origin.X)
+            local anchorX=hoverX or (o.AbsolutePosition.X+o.AbsoluteSize.X/2)
+            local x,y=tipPosition(o,origin,sz,width,height,anchorX-origin.X)
             x,y=x-4,y-4
             self.tipText.Text=tostring(txt)
             t.Size=offset(width+8,height+8)
