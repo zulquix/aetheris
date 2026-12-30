@@ -8,7 +8,7 @@ end
 print(("Aetheris Rivals: verified experience (GameId=%s, PlaceId=%s).")
     :format(tostring(game.GameId), tostring(game.PlaceId)))
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/c93346d835c25364461326c55c27c3c13b1efe92/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/88e0daf6f486ac9be5491a455c751f8bf2f481ba/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -76,6 +76,7 @@ do
     espOptions.Enabled = PlayerESP:AddToggle("PlayerESP", { Text = "Enable ESP", Default = false })
     espOptions.TeamCheck = PlayerESP:AddToggle("ESPTeamCheck", { Text = "Team check", Default = true })
     espOptions.Box = PlayerESP:AddToggle("ESPBox", { Text = "Box", Default = true })
+    espOptions.BoxStyle = PlayerESP:AddDropdown("ESPBoxStyle", { Text = "Box style", Values = { "Corners", "Outline" }, Default = "Corners" })
     espOptions.Fill = PlayerESP:AddToggle("ESPBoxFill", { Text = "Box fill", Default = false })
     espOptions.HealthBar = PlayerESP:AddToggle("ESPHealthBar", { Text = "Health bar", Default = true })
     espOptions.HealthText = PlayerESP:AddToggle("ESPHealthText", { Text = "Health text", Default = true })
@@ -87,9 +88,9 @@ do
     espOptions.Chams = Extras:AddToggle("ESPChams", { Text = "Chams", Default = false })
     espOptions.Arrows = Extras:AddToggle("ESPOffscreenArrows", { Text = "Offscreen arrows", Default = false })
     local Appearance = Tabs.Player:AddRightSection("Appearance", "palette")
-    espOptions.Color = Appearance:AddColorPicker("ESPColor", { Text = "ESP color", Default = Color3.fromRGB(145,190,255) })
+    espOptions.Color = Appearance:AddColorPicker("ESPColor", { Text = "ESP color", Default = Color3.new(1,1,1) })
     espOptions.FillOpacity = Appearance:AddSlider("ESPFillOpacity", {
-        Text = "Box fill opacity", Min = 0, Max = 70, Default = 12, Suffix = "%",
+        Text = "Box fill opacity", Min = 0, Max = 70, Default = 7, Suffix = "%",
     })
     espOptions.ChamsOpacity = Appearance:AddSlider("ESPChamsOpacity", {
         Text = "Chams fill opacity", Min = 0, Max = 100, Default = 25, Suffix = "%",
@@ -509,6 +510,8 @@ local function createPlayerESP(options,environment)
     local fighterController=environment.FighterController or fighterController
     local workspace=environment.Workspace or workspace
     local renderer = { entries = {}, dead = false }
+    local clock = environment.Clock or os.clock
+    local textService = game:GetService("TextService")
     local gui = Instance.new("ScreenGui")
     gui.Name = "AetherisPlayerESP"
     gui.ScreenInsets = Enum.ScreenInsets.None
@@ -546,8 +549,8 @@ local function createPlayerESP(options,environment)
         local label=Instance.new("TextLabel")
         label.Name=name;label.BackgroundTransparency=1;label.BorderSizePixel=0
         label.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.Medium)
-        label.TextSize=size;label.TextColor3=Color3.fromRGB(240,243,248)
-        label.TextStrokeColor3=Color3.new();label.TextStrokeTransparency=.15
+        label.TextSize=size;label.TextColor3=Color3.fromRGB(241,241,241)
+        label.TextStrokeColor3=Color3.new();label.TextStrokeTransparency=.3
         label.RichText=false;label.TextTruncate=Enum.TextTruncate.AtEnd
         label.ZIndex=3;label.Parent=parent
         return label
@@ -557,6 +560,7 @@ local function createPlayerESP(options,environment)
     end
     local function hide(e)
         e.group.Visible=false
+        e.healthValue,e.trailValue,e.healthTarget=nil,nil,nil
         removeHighlight(e)
     end
     local function destroyEntry(other)
@@ -578,15 +582,44 @@ local function createPlayerESP(options,environment)
         e.boxOutline.Position=U(-1,-1);e.boxOutline.Size=UDim2.new(1,2,1,2)
         e.outerLine=stroke(e.boxOutline,Color3.new())
         e.outerLine.Transparency=.25
+        e.boxCorners={}
+        for _,corner in ipairs({Vector2.new(0,0),Vector2.new(1,0),Vector2.new(0,1),Vector2.new(1,1)}) do
+            for _,horizontal in ipairs({true,false}) do
+                local shadow=frame(e.box,"CornerOutline")
+                shadow.BackgroundColor3=Color3.new();shadow.BackgroundTransparency=.25;shadow.ZIndex=1
+                local segment=frame(e.box,"Corner")
+                segment.BackgroundTransparency=0;segment.ZIndex=2
+                table.insert(e.boxCorners,{corner=corner,horizontal=horizontal,shadow=shadow,segment=segment})
+            end
+        end
         e.health=frame(e.group,"HealthBar")
-        e.health.BackgroundTransparency=.15;e.health.BackgroundColor3=Color3.new()
+        e.health.BackgroundTransparency=.08;e.health.BackgroundColor3=Color3.fromRGB(8,8,8)
+        local healthBorder=stroke(e.health,Color3.new());healthBorder.Transparency=.1
+        e.healthTrail=frame(e.health,"DamageTrail")
+        e.healthTrail.BackgroundTransparency=.18;e.healthTrail.BackgroundColor3=Color3.fromRGB(225,185,110)
         e.healthFill=frame(e.health,"Fill");e.healthFill.BackgroundTransparency=0
+        e.healthGradient=Instance.new("UIGradient");e.healthGradient.Rotation=0;e.healthGradient.Parent=e.healthFill
+        e.healthTicks={}
+        for _,fraction in ipairs({.25,.5,.75}) do
+            local tick=frame(e.health,"Tick")
+            tick.BackgroundColor3=Color3.new();tick.BackgroundTransparency=.5;tick.Size=U(3,1)
+            table.insert(e.healthTicks,{fraction=fraction,node=tick})
+        end
+        e.healthCap=frame(e.group,"HealthCap")
+        e.healthCap.BackgroundColor3=Color3.new(1,1,1);e.healthCap.BackgroundTransparency=.12
         e.healthText=text(e.group,"Health",12)
+        e.healthText.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
         e.healthText.AnchorPoint=V(1,.5);e.healthText.TextXAlignment=Enum.TextXAlignment.Right
-        e.name=text(e.group,"Name",13);e.name.AnchorPoint=V(.5,0)
+        e.namePlate=frame(e.group,"NamePlate")
+        e.namePlate.BackgroundColor3=Color3.fromRGB(8,8,8);e.namePlate.BackgroundTransparency=.14;e.namePlate.ZIndex=2
+        e.namePlate.AnchorPoint=V(.5,0)
+        local plateCorner=Instance.new("UICorner");plateCorner.CornerRadius=UDim.new(0,4);plateCorner.Parent=e.namePlate
+        local plateBorder=stroke(e.namePlate,Color3.fromRGB(64,64,64));plateBorder.Transparency=.5
+        e.name=text(e.group,"Name",14);e.name.AnchorPoint=V(.5,0);e.name.TextStrokeTransparency=1
         e.name.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
         e.weapon=text(e.group,"Weapon",12);e.weapon.AnchorPoint=V(.5,0)
         e.distance=text(e.group,"Distance",12);e.distance.AnchorPoint=V(.5,0)
+        e.weapon.TextColor3=Color3.fromRGB(215,215,215);e.distance.TextColor3=Color3.fromRGB(180,180,180)
         e.tracerShadow=frame(e.group,"TracerOutline")
         e.tracerShadow.AnchorPoint=V(.5,.5);e.tracerShadow.BackgroundTransparency=.35
         e.tracerShadow.BackgroundColor3=Color3.new();e.tracerShadow.ZIndex=0
@@ -683,14 +716,15 @@ local function createPlayerESP(options,environment)
     function renderer:ClearHighlights()
         for _,e in pairs(self.entries) do removeHighlight(e) end
     end
-    function renderer:Update()
+    function renderer:Update(dt)
         if self.dead or Window.dead then return end
         local camera=workspace.CurrentCamera
         if not options.Enabled.Value or not camera or camera.ViewportSize.X<64 or camera.ViewportSize.Y<64 then
             for _,e in pairs(self.entries) do hide(e) end
             return
         end
-        local now=os.clock()
+        local now=clock()
+        dt=math.clamp(dt or 1/60,0,.25)
         local localRoot=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
         local origin=localRoot and localRoot.Position or camera.CFrame.Position
         for _,other in ipairs(players:GetPlayers()) do
@@ -708,6 +742,7 @@ local function createPlayerESP(options,environment)
             e=e or newEntry(other)
             if e.character~=character or e.root~=root then
                 removeHighlight(e);e.character,e.root=character,root;e.nextBounds,e.nextText=0,0
+                e.healthValue,e.trailValue,e.healthTarget=nil,nil,nil
             end
             if now>=e.nextBounds then
                 e.center,e.boundsSize=bodyBounds(character,root);e.nextBounds=now+.18
@@ -720,6 +755,8 @@ local function createPlayerESP(options,environment)
             e.health.Visible=onScreen and options.HealthBar.Value
             e.healthText.Visible=onScreen and options.HealthText.Value
             e.name.Visible=onScreen and options.Name.Value
+            e.namePlate.Visible=e.name.Visible
+            e.healthCap.Visible=e.health.Visible
             e.weapon.Visible=onScreen and options.Weapon.Value
             e.distance.Visible=onScreen and options.Distance.Value
             e.tracer.Visible=onScreen and options.Tracers.Value
@@ -727,9 +764,12 @@ local function createPlayerESP(options,environment)
             local _,rootOnScreen=camera:WorldToViewportPoint(root.Position)
             e.arrow.Visible=not onScreen and not rootOnScreen and options.Arrows.Value
             e.arrowDistance.Visible=e.arrow.Visible and options.Distance.Value
+            if not onScreen then e.healthValue,e.trailValue,e.healthTarget=nil,nil,nil end
             if now>=e.nextText then
                 e.name.Text=other.DisplayName or other.Name
                 e.weapon.Text=weaponName(other,character)
+                e.nameWidth=math.clamp(math.ceil(textService:GetTextSize(e.name.Text,14,Enum.Font.BuilderSansBold,V(10000,1000)).X)+16,44,220)
+                e.infoWidth=math.clamp(math.ceil(textService:GetTextSize(e.weapon.Text,12,Enum.Font.BuilderSansMedium,V(10000,1000)).X)+14,80,220)
                 local label=string.format("%d studs",math.floor(distance+.5))
                 e.distance.Text,e.arrowDistance.Text=label,label
                 e.nextText=now+.12
@@ -739,33 +779,79 @@ local function createPlayerESP(options,environment)
                 e.box.Size=U(math.floor(width),math.floor(height))
                 e.box.BackgroundColor3=tint
                 e.box.BackgroundTransparency=options.Fill.Value and 1-options.FillOpacity.Value/100 or 1
-                e.boxLine.Color=tint;e.boxLine.Enabled=options.Box.Value;e.outerLine.Enabled=options.Box.Value
+                local cornerStyle=options.BoxStyle and options.BoxStyle.Value=="Corners"
+                e.boxLine.Color=tint;e.boxLine.Enabled=options.Box.Value and not cornerStyle;e.outerLine.Enabled=e.boxLine.Enabled
+                local cornerWidth,cornerHeight=e.box.Size.X.Offset,e.box.Size.Y.Offset
+                local cornerLength=math.clamp(math.floor(math.min(cornerWidth,cornerHeight)*.24+.5),1,18)
+                for _,edge in ipairs(e.boxCorners) do
+                    local enabled=options.Box.Value and cornerStyle
+                    edge.segment.Visible=enabled;edge.shadow.Visible=enabled
+                    if enabled then
+                        local sx=edge.corner.X==0 and 0 or cornerWidth-1
+                        local sy=edge.corner.Y==0 and 0 or cornerHeight-1
+                        if edge.horizontal then
+                            sx=edge.corner.X==0 and 0 or cornerWidth-cornerLength
+                            edge.segment.Position=U(sx,sy);edge.segment.Size=U(cornerLength,1)
+                            edge.shadow.Position=U(sx-1,sy-1);edge.shadow.Size=U(cornerLength+2,3)
+                        else
+                            sy=edge.corner.Y==0 and 0 or cornerHeight-cornerLength
+                            edge.segment.Position=U(sx,sy);edge.segment.Size=U(1,cornerLength)
+                            edge.shadow.Position=U(sx-1,sy-1);edge.shadow.Size=U(3,cornerLength+2)
+                        end
+                        edge.segment.BackgroundColor3=tint
+                    end
+                end
                 local ratio=math.clamp(humanoid.Health/math.max(1,humanoid.MaxHealth),0,1)
+                if e.healthValue==nil then
+                    e.healthValue,e.trailValue,e.healthTarget=ratio,ratio,ratio;e.trailHold=0
+                end
+                if ratio<e.healthTarget then e.trailHold=now+.2;e.trailValue=math.max(e.trailValue,e.healthValue) end
+                e.healthTarget=ratio
+                if Window.navReducedMotion then
+                    e.healthValue,e.trailValue=ratio,ratio
+                else
+                    e.healthValue+=(ratio-e.healthValue)*(1-math.exp(-dt*22))
+                    if now>=e.trailHold then e.trailValue+=(e.healthValue-e.trailValue)*(1-math.exp(-dt*5)) end
+                    e.trailValue=math.max(e.healthValue,e.trailValue)
+                    if math.abs(e.healthValue-ratio)<.0005 then e.healthValue=ratio end
+                    if math.abs(e.trailValue-e.healthValue)<.0005 then e.trailValue=e.healthValue end
+                end
                 local health=healthColor(ratio)
-                e.health.Position=U(math.floor(x)-8,math.floor(y))
-                e.health.Size=U(4,math.floor(height))
+                local leftSpace,rightSpace=x,camera.ViewportSize.X-(x+width)
+                local healthLeft=leftSpace>=(options.HealthText.Value and 92 or 12) or leftSpace>=rightSpace
+                local barX=math.clamp(math.floor(healthLeft and x-9 or x+width+5),2,camera.ViewportSize.X-7)
+                e.health.Position=U(barX,math.floor(y));e.health.Size=U(5,math.floor(height))
                 local inner=math.max(1,math.floor(height)-2)
-                e.healthFill.Position=U(1,1+inner*(1-ratio));e.healthFill.Size=U(2,inner*ratio)
-                e.healthFill.BackgroundColor3=health
-                e.healthText.Text=tostring(math.ceil(humanoid.Health));e.healthText.TextColor3=health
-                e.healthText.Size=U(52,16);e.healthText.Position=U(x-11,y+height*(1-ratio))
-                local labelWidth=math.min(camera.ViewportSize.X-8,math.clamp(width+70,100,200))
+                e.healthTrail.Visible=e.trailValue-e.healthValue>.005
+                e.healthTrail.Position=U(1,1+inner*(1-e.trailValue));e.healthTrail.Size=U(3,inner*e.trailValue)
+                e.healthFill.Position=U(1,1+inner*(1-e.healthValue));e.healthFill.Size=U(3,inner*e.healthValue)
+                e.healthFill.BackgroundColor3=Color3.new(1,1,1)
+                e.healthGradient.Color=ColorSequence.new(health:Lerp(Color3.new(1,1,1),.18),health:Lerp(Color3.new(),.15))
+                for _,tick in ipairs(e.healthTicks) do tick.node.Position=U(1,1+inner*tick.fraction) end
+                e.healthCap.Position=U(barX-1,y+1+inner*(1-e.healthValue));e.healthCap.Size=U(7,1)
+                e.healthText.Text=string.format("%d / %d",math.ceil(humanoid.Health),math.ceil(humanoid.MaxHealth))
+                e.healthText.TextColor3=Color3.fromRGB(235,235,235)
+                e.healthText.AnchorPoint=V(healthLeft and 1 or 0,.5)
+                local healthX=healthLeft and math.max(76,barX-4) or math.min(camera.ViewportSize.X-76,barX+9)
+                e.healthText.Size=U(74,16);e.healthText.Position=U(healthX,math.clamp(y+1+inner*(1-e.healthValue),8,camera.ViewportSize.Y-8))
+                local labelWidth=math.min(camera.ViewportSize.X-8,math.max(e.nameWidth or 100,e.infoWidth or 100))
                 local centerX=math.clamp(x+width*.5,labelWidth*.5+4,camera.ViewportSize.X-labelWidth*.5-4)
                 local nameOn,weaponOn,distanceOn=options.Name.Value,options.Weapon.Value,options.Distance.Value
                 local belowRows=(weaponOn and 1 or 0)+(distanceOn and 1 or 0)
-                local nameY,weaponY,distanceY=y-19,y+height+3,y+height+3+(weaponOn and 16 or 0)
-                if (nameOn and nameY<2) or weaponY+belowRows*16>camera.ViewportSize.Y-2 then
+                local nameY,weaponY,distanceY=y-22,y+height+4,y+height+4+(weaponOn and 18 or 0)
+                if (nameOn and nameY<2) or weaponY+belowRows*18>camera.ViewportSize.Y-2 then
                     local total=belowRows+(nameOn and 1 or 0)
-                    local stack=y+height+3
-                    if stack+total*16>camera.ViewportSize.Y-2 then stack=y-total*16-3 end
-                    stack=math.clamp(stack,2,camera.ViewportSize.Y-total*16-2)
+                    local stack=y+height+4
+                    if stack+total*18>camera.ViewportSize.Y-2 then stack=y-total*18-4 end
+                    stack=math.clamp(stack,2,camera.ViewportSize.Y-total*18-2)
                     nameY=stack
-                    if nameOn then stack+=16 end
+                    if nameOn then stack+=18 end
                     weaponY=stack
-                    if weaponOn then stack+=16 end
+                    if weaponOn then stack+=18 end
                     distanceY=stack
                 end
-                e.name.Size=U(labelWidth,16);e.name.Position=U(centerX,nameY)
+                e.name.Size=U(math.min(labelWidth,e.nameWidth or labelWidth),18);e.name.Position=U(centerX,nameY)
+                e.namePlate.Size=e.name.Size;e.namePlate.Position=e.name.Position
                 e.weapon.Size=U(labelWidth,16);e.weapon.Position=U(centerX,weaponY)
                 e.distance.Size=U(labelWidth,16);e.distance.Position=U(centerX,distanceY)
                 if e.tracer.Visible then
@@ -983,7 +1069,7 @@ trigger:OnChanged(function(enabled)
 end)
 
 local function updateAim(dt)
-    espRenderer:Update()
+    espRenderer:Update(dt)
     updateTrigger(os.clock())
     syncSilentAim()
     local camera = workspace.CurrentCamera
