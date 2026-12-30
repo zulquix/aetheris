@@ -650,8 +650,15 @@ function Section:AddSlider(id,o)
     assert(step>0,"Slider increment must be positive")
     local places=o.Rounding or #(tostring(step):match("%.(%d+)") or "")
     local format=o.Format or ("%."..math.min(places,8).."f")
-    label(c.node,o.Text or id,0,0,U(1,-74,0,20),0,14)
-    local b,bg=inputField(c.node,"",0,0,56,18,w,5)
+    local valueText=function(value)
+        return (o.Prefix or "")..string.format(format,value)..(o.Suffix or "")
+    end
+    local measure=game:GetService("TextService")
+    local minimum=measure:GetTextSize(valueText(lo),13,Enum.Font.BuilderSansMedium,V(10000,1000)).X
+    local maximum=measure:GetTextSize(valueText(hi),13,Enum.Font.BuilderSansMedium,V(10000,1000)).X
+    local valueWidth=math.clamp(math.ceil(math.max(minimum,maximum))+18,56,144)
+    label(c.node,o.Text or id,0,0,U(1,-valueWidth-12,0,20),0,14)
+    local b,bg=inputField(c.node,"",0,0,valueWidth,18,w,5)
     right(bg,0,0)
     b.Size=U(1,-10,1,0)
     b.TextXAlignment=Enum.TextXAlignment.Center
@@ -681,7 +688,7 @@ function Section:AddSlider(id,o)
         local t=hi==lo and 0 or (self.Value-lo)/(hi-lo)
         w:animate(filled,{Size=U(t,0,1,0),BackgroundTransparency=t>0 and 0 or 1},.095)
         knob.Position=U(1,0,.5,0)
-        b.Text=(o.Prefix or "")..string.format(format,self.Value)..(o.Suffix or "")
+        b.Text=valueText(self.Value)
     end
     drag(w,rail,function(t) c:SetValue(lo+(hi-lo)*t) end)
     b.Focused:Connect(function() b.Text=tostring(c.Value) end)
