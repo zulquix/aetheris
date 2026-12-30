@@ -1437,6 +1437,12 @@ local function navRow(page,ico)
     local f=frame(w.nav,0,0,U(1,-4,0,34))
     f.Name=page.name
     page.bg=f
+    if nested then
+        page.selection=frame(f,0,1,U(1,0,1,-2),0,white,6)
+        page.selection.BackgroundTransparency=1
+        page.selectedDot=right(frame(f,0,0,5,5,white,3),13,15)
+        page.selectedDot.BackgroundTransparency=1
+    end
     local hover=frame(f,0,1,U(1,0,1,-2),0,white,6)
     hover.BackgroundTransparency=1
     local mark=frame(f,0,0,3,0,white,2)
@@ -1446,7 +1452,7 @@ local function navRow(page,ico)
     page.indicator=mark
     local x=nested and 20 or 10
     page.icon=icon(w,f,ico,x,nested and 9 or 8,nested and 16 or 18,muted)
-    page.label=label(f,page.name,x+25,0,U(1,-x-28,1,0),0,14,hex("A7A7A7"),"Medium")
+    page.label=label(f,page.name,x+25,0,U(1,-x-(nested and 55 or 28),1,0),0,14,hex("A7A7A7"),"Medium")
     local button=hit(f,function()
         if nested then
             w:SelectTab(page.sub,page)
@@ -1474,7 +1480,11 @@ local function paintRow(page,selected,parent)
     page.label.FontFace=face(selected and "SemiBold" or "Medium")
     w:animate(page.label,{Position=offset(page.sub and 45 or 35,0),TextColor3=selected and ink or parent and dim or hex("A7A7A7")},.12)
     w:animate(page.icon,{ImageColor3=selected and white or parent and dim or muted},.12)
-    w:animate(page.indicator,{Size=offset(3,selected and 18 or 0)},.14)
+    w:animate(page.indicator,{Size=offset(3,selected and not page.sub and 18 or 0)},.14)
+    if page.selection then
+        w:animate(page.selection,{BackgroundTransparency=selected and .92 or 1},.12)
+        w:animate(page.selectedDot,{BackgroundTransparency=selected and 0 or 1},.12)
+    end
 end
 
 function Page:SetFolded(folded)
@@ -1505,6 +1515,8 @@ function Page:AddSubTab(name,ico)
     return sub
 end
 Page.AddSubtab=Page.AddSubTab
+-- A tab group exposes the same page builder through AddTab.
+Page.AddTab=Page.AddSubTab
 
 function Window:revealPage()
     local page=self.current
@@ -1626,6 +1638,10 @@ function Window:AddTab(name,ico,category)
     self:navLayout()
     if not self.current then self:SelectTab(tab) end
     return tab
+end
+-- Groups reuse nested pages, including folding and last-selected-page behavior.
+function Window:AddTabGroup(name,ico,category)
+    return self:AddTab(name,ico or "layers",category)
 end
 function Window:Search(query)
     local out={}
