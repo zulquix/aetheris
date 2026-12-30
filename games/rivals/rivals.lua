@@ -70,7 +70,25 @@ Tabs.World = Tabs.Visuals:AddTab("World", "sun")
 Tabs.Weapons = Tabs.Visuals:AddTab("Weapons", "crosshair")
 Tabs.Visuals:SetFolded(true,true)
 
-Tabs.Home:BuildHome()
+do
+    local home = Tabs.Home:BuildHome()
+    local antiAFK = home.Session:AddToggle("AntiAFK", {
+        Text = "Anti-AFK", Default = true,
+    })
+    local localPlayer = game:GetService("Players").LocalPlayer
+    local virtualUser = game:GetService("VirtualUser")
+    Window:watch(localPlayer.Idled, function()
+        if Window.dead or not antiAFK.Value then return end
+        local ok = pcall(function()
+            virtualUser:CaptureController()
+            virtualUser:ClickButton2(Vector2.zero)
+        end)
+        if not ok then
+            antiAFK:SetValue(false)
+            Window:Notify("Anti-AFK", "Anti-AFK is unavailable in this runtime.")
+        end
+    end)
+end
 
 local espOptions = {}
 do
