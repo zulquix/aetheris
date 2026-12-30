@@ -480,26 +480,39 @@ do
 end
 
 local function magicCameraData(data, body)
-    local utility = cameraDataUtility
-    if not utility or type(data) ~= "table" or not body or not body.Parent then return data end
-    local hitKey, cameraKey, partKey, relativeKey = string.char(0),string.char(1),string.char(2),string.char(3)
-    if type(data[hitKey]) ~= "table" or type(data[cameraKey]) ~= "table"
-        or type(data[relativeKey]) ~= "table" then return data end
+    if type(data) ~= "table" or not body or not body.Parent then return data end
+    local originKey, cameraKey, partKey, relativeKey = string.char(0),string.char(1),string.char(2),string.char(3)
+    local raw = typeof(data[originKey]) == "CFrame"
+    if raw then
+        if typeof(data[cameraKey]) ~= "CFrame" then return data end
+    elseif not cameraDataUtility or type(data[originKey]) ~= "table"
+        or type(data[cameraKey]) ~= "table" then
+        return data
+    end
     local hitbox = body.Parent:FindFirstChild(body.Name == "Head" and "HitboxHead" or "HitboxBody")
     if not hitbox or not hitbox:IsA("BasePart") then hitbox = body end
     local position = hitbox.Position
-    local cameraFrame = utility:DecodeCFrame(data[cameraKey])
+    local cameraFrame = raw and data[cameraKey] or cameraDataUtility:DecodeCFrame(data[cameraKey])
     local delta = position-cameraFrame.Position
     if delta.Magnitude < .001 then return data end
     local direction = delta.Unit
-    local origin = position-direction*(math.max(hitbox.Size.Magnitude*.5,1)+.25)
+    local localDirection = hitbox.CFrame:VectorToObjectSpace(direction)
+    local half = hitbox.Size*.5
+    local surfaceScale = math.max(
+        math.abs(localDirection.X)/math.max(half.X,.001),
+        math.abs(localDirection.Y)/math.max(half.Y,.001),
+        math.abs(localDirection.Z)/math.max(half.Z,.001))
+    local origin = position-direction*(1/surfaceScale+.05)
     local originFrame = CFrame.lookAt(origin,position)
     local hitFrame = CFrame.new(position)*originFrame.Rotation
+    local relativeFrame = hitbox.CFrame:ToObjectSpace(hitFrame)
     local result = table.clone(data)
-    result[hitKey] = utility:EncodeCFrame(hitFrame)
-    result[cameraKey] = utility:EncodeCFrame(originFrame)
+    -- Slot 0 is the firing origin. Slot 1 is the camera ray.
+    -- GetCameraData(..., true) returns CFrames for local tracers.
+    result[originKey] = raw and originFrame or cameraDataUtility:EncodeCFrame(originFrame)
+    result[cameraKey] = raw and originFrame or cameraDataUtility:EncodeCFrame(originFrame)
     result[partKey] = hitbox
-    result[relativeKey] = utility:EncodeCFrame(hitbox.CFrame:ToObjectSpace(hitFrame))
+    result[relativeKey] = raw and relativeFrame or cameraDataUtility:EncodeCFrame(relativeFrame)
     return result
 end
 
