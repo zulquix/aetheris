@@ -142,6 +142,10 @@ local silent = Silent:AddToggle("SilentAim", {
     Text = "Silent aim", Default = false,
     Tooltip = "Redirects shot aim without moving the camera. Uses the silent aim FOV and visibility settings below.",
 })
+local magicBullet = Silent:AddToggle("SilentAimMagicBullet", {
+    Text = "Magic bullet", Default = false,
+    Tooltip = "Requires silent aim. Moves the shot origin near the selected hit part and allows targets behind cover. Keeps the FOV and team check.",
+})
 local silentPart = Silent:AddDropdown("SilentAimPart", {
     Text = "Hit part", Values = { "Head", "Torso", "HumanoidRootPart" }, Default = "Head",
 })
@@ -152,7 +156,7 @@ local silentTeamCheck = Silent:AddToggle("SilentAimTeamCheck", {
 })
 local silentVisibility = Silent:AddToggle("SilentAimVisibility", {
     Text = "Visibility check", Default = true,
-    Tooltip = "Only redirect toward the selected hit part when it is visible from the camera.",
+    Tooltip = "Only redirect toward visible hit parts. Magic bullet overrides this check while enabled.",
 })
 local silentFov = Silent:AddSlider("SilentAimFOV", {
     Text = "Silent aim FOV", Min = 1, Max = 50, Default = 18, Suffix = "%",
@@ -426,7 +430,7 @@ local function candidate(camera, other, limit, selection, checkVisibility, check
         local hit = workspace:Raycast(origin,pos-origin,ray)
         if hit and not hit.Instance:IsDescendantOf(character) then return end
     end
-    return pos,distance
+    return pos,distance,body
 end
 
 local function findTarget(camera)
@@ -463,8 +467,42 @@ local function lockActive()
     return activation.Active
 end
 
--- Override only this fighter's camera-data input. The original method still
--- performs its own raycast and builds the result; no camera or remotes are replaced.
+local cameraDataUtility
+do
+    local modules = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+    local module = modules and modules:FindFirstChild("Utility")
+    local ok, utility = pcall(function() return module and require(module) end)
+    if ok and type(utility) == "table"
+        and type(utility.EncodeCFrame) == "function"
+        and type(utility.DecodeCFrame) == "function" then
+        cameraDataUtility = utility
+    end
+end
+
+local function magicCameraData(data, body)
+    local utility = cameraDataUtility
+    if not utility or type(data) ~= "table" or not body or not body.Parent then return data end
+    local hitKey, cameraKey, partKey, relativeKey = string.char(0),string.char(1),string.char(2),string.char(3)
+    if type(data[hitKey]) ~= "table" or type(data[cameraKey]) ~= "table"
+        or type(data[relativeKey]) ~= "table" then return data end
+    local hitbox = body.Parent:FindFirstChild(body.Name == "Head" and "HitboxHead" or "HitboxBody")
+    if not hitbox or not hitbox:IsA("BasePart") then hitbox = body end
+    local position = hitbox.Position
+    local cameraFrame = utility:DecodeCFrame(data[cameraKey])
+    local delta = position-cameraFrame.Position
+    if delta.Magnitude < .001 then return data end
+    local direction = delta.Unit
+    local origin = position-direction*(math.max(hitbox.Size.Magnitude*.5,1)+.25)
+    local originFrame = CFrame.lookAt(origin,position)
+    local hitFrame = CFrame.new(position)*originFrame.Rotation
+    local result = table.clone(data)
+    result[hitKey] = utility:EncodeCFrame(hitFrame)
+    result[cameraKey] = utility:EncodeCFrame(originFrame)
+    result[partKey] = hitbox
+    result[relativeKey] = utility:EncodeCFrame(hitbox.CFrame:ToObjectSpace(hitFrame))
+    return result
+end
+
 local function installSilentAim(fighter, getScreenPoint)
     local inherited = fighter.GetCameraData
     local previous = rawget(fighter,"GetCameraData")
@@ -472,12 +510,15 @@ local function installSilentAim(fighter, getScreenPoint)
     local wrapper
     wrapper = function(self, ...)
         if self ~= fighter then return inherited(self,...) end
-        local point = getScreenPoint()
+        local point,body = getScreenPoint()
         if not point then return inherited(self,...) end
         local proxy = setmetatable({
             GetMouseLocation = function() return point end,
         }, { __index = self, __newindex = self })
-        return inherited(proxy,...)
+        if not magicBullet.Value or not body then return inherited(proxy,...) end
+        local results = table.pack(inherited(proxy,...))
+        results[1] = magicCameraData(results[1],body)
+        return table.unpack(results,1,results.n)
     end
     fighter.GetCameraData = wrapper
     local removed = false
@@ -1398,16 +1439,23 @@ local function silentScreenPoint()
         return
     end
     ray.FilterDescendantsInstances = {character,camera}
-    local point, limit = nil, camera.ViewportSize.Y*radiusFraction(silentFov)
+    local point, body, limit = nil, nil, camera.ViewportSize.Y*radiusFraction(silentFov)
     for _,other in ipairs(players:GetPlayers()) do
-        local position, distance = candidate(camera,other,limit,silentPart.Value,silentVisibility.Value,silentTeamCheck.Value)
-        if position then point,limit = position,distance end
+        local position, distance, part = candidate(camera,other,limit,silentPart.Value,silentVisibility.Value and not magicBullet.Value,silentTeamCheck.Value)
+        if position then point,body,limit = position,part,distance end
     end
     if not point then return end
     -- GetMouseLocation is in screen coordinates, while FOV uses viewport coordinates.
     local screen, visible = camera:WorldToScreenPoint(point)
-    if visible and screen.Z > 0 then return Vector2.new(screen.X,screen.Y) end
+    if visible and screen.Z > 0 then return Vector2.new(screen.X,screen.Y),body end
 end
+
+magicBullet:OnChanged(function(enabled)
+    if enabled and not cameraDataUtility then
+        magicBullet:SetValue(false)
+        Window:Notify("Magic bullet unavailable","The current camera-data serializer is unavailable.",4)
+    end
+end)
 
 local silentFighter, removeSilentAim
 local function detachSilentAim()
