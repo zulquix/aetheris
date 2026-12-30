@@ -65,6 +65,7 @@ Tabs.SilentAim = Tabs.Combat:AddTab("Silent aim", "target")
 Tabs.Triggerbot = Tabs.Combat:AddTab("Triggerbot", "zap")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "sun")
+Tabs.Weapons = Tabs.Visuals:AddTab("Weapons", "crosshair")
 Tabs.Visuals:SetFolded(true,true)
 
 Tabs.Home:BuildHome()
@@ -155,7 +156,7 @@ local triggerInterval = TriggerTiming:AddSlider("TriggerInterval", {
     Tooltip = "Minimum time between clicks while the crosshair remains on a target.",
 })
 
-local Crosshair = Tabs.Player:AddLeftSection("Crosshair", "target")
+local Crosshair = Tabs.Weapons:AddLeftSection("Crosshair", "target")
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
 local style = Crosshair:AddDropdown("CrosshairStyle", {
