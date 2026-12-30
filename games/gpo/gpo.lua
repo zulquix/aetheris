@@ -50,7 +50,7 @@ local Tabs = {
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
 
-Tabs.YenFarm = Tabs.Main:AddTab("Yen farm", "layers")
+Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "layers")
 Tabs.Visuals:SetFolded(true,true)
