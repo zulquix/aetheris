@@ -94,11 +94,21 @@ local shake = Aim:AddToggle("AimShake", {
 local Silent = Tabs.Combat:AddLeftSection("Silent aim", "target")
 local silent = Silent:AddToggle("SilentAim", {
     Text = "Silent aim", Default = false,
-    Tooltip = "Redirects shot aim without moving the camera. Uses Aim FOV and visibility check above.",
+    Tooltip = "Redirects shot aim without moving the camera. Uses the silent aim FOV and visibility settings below.",
 })
 local silentPart = Silent:AddDropdown("SilentAimPart", {
     Text = "Hit part", Values = { "Head", "Torso", "HumanoidRootPart" }, Default = "Head",
 })
+
+local silentVisibility = Silent:AddToggle("SilentAimVisibility", {
+    Text = "Visibility check", Default = true,
+    Tooltip = "Only redirect toward the selected hit part when it is visible from the camera.",
+})
+local silentFov = Silent:AddSlider("SilentAimFOV", {
+    Text = "Silent aim FOV", Min = 1, Max = 50, Default = 18, Suffix = "%",
+    Tooltip = "Independent targeting radius as a percentage of screen height. Shown by the blue circle.",
+})
+local showSilentFov = Silent:AddToggle("ShowSilentAimFOV", { Text = "Show FOV circle", Default = true })
 
 local show = Crosshair:AddToggle("ShowCrosshair", { Text = "Show crosshair", Default = true })
 local style = Crosshair:AddDropdown("CrosshairStyle", {
@@ -118,8 +128,8 @@ reticle.DisplayOrder = Window.gui.DisplayOrder - 1
 reticle.Parent = Window.gui.Parent
 reticle.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 -- Scale both axes from screen height so the circle stays round on wide screens.
-local function radiusFraction()
-    return fov.Value / 100
+local function radiusFraction(control)
+    return control.Value / 100
 end
 local circle = Instance.new("Frame")
 circle.Name = "AimFOV"
@@ -135,14 +145,22 @@ local rim = Instance.new("UIStroke")
 rim.Thickness = 1
 rim.Transparency = .45
 rim.Parent = circle
+local silentCircle = circle:Clone()
+silentCircle.Name = "SilentAimFOV"
+silentCircle.Parent = reticle
+local silentRim = silentCircle:FindFirstChildOfClass("UIStroke")
+silentRim.Color = Color3.fromRGB(125,190,255)
 local function drawFov()
     if Window.dead then return end
-    local diameter = 2 * radiusFraction()
+    local diameter = 2 * radiusFraction(fov)
     circle.Size = UDim2.fromScale(diameter,diameter)
-    circle.Visible = (assist.Value or silent.Value) and showFov.Value
+    circle.Visible = assist.Value and showFov.Value
     rim.Color = color.Value
+    local silentDiameter = 2 * radiusFraction(silentFov)
+    silentCircle.Size = UDim2.fromScale(silentDiameter,silentDiameter)
+    silentCircle.Visible = silent.Value and showSilentFov.Value
 end
-for _,control in ipairs({assist,silent,fov,showFov}) do
+for _,control in ipairs({assist,silent,fov,showFov,silentFov,showSilentFov}) do
     control:OnChanged(drawFov)
 end
 
@@ -289,18 +307,18 @@ local function resolveAimPart(character, selection)
     if part and part:IsA("BasePart") then return part end
 end
 
-local function candidate(camera, other, limit, selection)
+local function candidate(camera, other, limit, selection, checkVisibility)
     if other == me or (me.Team and not me.Neutral and not other.Neutral and me.Team == other.Team) then return end
     local character = other.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local body = resolveAimPart(character,selection or aimPart.Value)
+    local body = resolveAimPart(character,selection)
     if not humanoid or humanoid.Health <= 0 or not body or not body:IsA("BasePart") then return end
     local pos = body.Position
     local screen, visible = camera:WorldToViewportPoint(pos)
     if not visible or screen.Z <= 0 then return end
     local distance = (Vector2.new(screen.X,screen.Y) - camera.ViewportSize*.5).Magnitude
     if distance > limit then return end
-    if visibility.Value then
+    if checkVisibility then
         local origin = camera.CFrame.Position
         local hit = workspace:Raycast(origin,pos-origin,ray)
         if hit and not hit.Instance:IsDescendantOf(character) then return end
@@ -309,15 +327,15 @@ local function candidate(camera, other, limit, selection)
 end
 
 local function findTarget(camera)
-    local radius = camera.ViewportSize.Y * radiusFraction()
+    local radius = camera.ViewportSize.Y * radiusFraction(fov)
     if locked and locked.Parent == players then
-        local point = candidate(camera,locked,radius)
+        local point = candidate(camera,locked,radius,aimPart.Value,visibility.Value)
         if point then return point end
     end
     locked = nil
     local best, limit = nil, radius
     for _,other in ipairs(players:GetPlayers()) do
-        local point,distance = candidate(camera,other,limit)
+        local point,distance = candidate(camera,other,limit,aimPart.Value,visibility.Value)
         if point then
             best,limit = point,distance
             locked = other
@@ -402,9 +420,9 @@ local function silentScreenPoint()
         return
     end
     ray.FilterDescendantsInstances = {character,camera}
-    local point, limit = nil, camera.ViewportSize.Y*radiusFraction()
+    local point, limit = nil, camera.ViewportSize.Y*radiusFraction(silentFov)
     for _,other in ipairs(players:GetPlayers()) do
-        local position, distance = candidate(camera,other,limit,silentPart.Value)
+        local position, distance = candidate(camera,other,limit,silentPart.Value,silentVisibility.Value)
         if position then point,limit = position,distance end
     end
     if not point then return end
