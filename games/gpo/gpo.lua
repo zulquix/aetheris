@@ -307,6 +307,97 @@ do
     })
 end
 
+
+local function readAdRewards()
+    local rewards,names={},{}
+    local ok,products=pcall(function()
+        local modules=game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+        local shared=modules and modules:FindFirstChild("Shared")
+        local marketplace=shared and shared:FindFirstChild("Marketplace")
+        local source=marketplace and marketplace:FindFirstChild("Products")
+        return source and require(source)
+    end)
+    if ok and type(products)=="table" and type(products.GetProductsByName)=="function" then
+        local success,items=pcall(products.GetProductsByName,products)
+        if success then
+            for name,product in pairs(items) do
+                if type(product)=="table" and type(product.Ads)=="table" then
+                    rewards[name]={Level=tonumber(product.Ads.LevelRequirement) or 0}
+                    table.insert(names,name)
+                end
+            end
+        end
+    end
+    table.sort(names)
+    return names,rewards
+end
+
+local utilityOptions = {}
+local playerUtilities
+do
+    local Movement=Tabs.MiscPlayer:AddLeftSection("Movement","bolt")
+    utilityOptions.Fly=Movement:AddToggle("EnableFly",{Text="Enable Fly",Default=false})
+    utilityOptions.FlyMethod=Movement:AddDropdown("FlyMethod",{Text="Fly Method",Values={"Velocity","CFrame"},Default="Velocity"})
+    utilityOptions.FlySpeed=Movement:AddSlider("FlySpeed",{Text="Fly Speed",Min=1,Max=300,Default=60,Increment=1,Suffix=" studs/s"})
+    Movement:AddDivider()
+    utilityOptions.Speed=Movement:AddToggle("EnableSpeed",{Text="Enable Speed",Default=false})
+    utilityOptions.SpeedValue=Movement:AddSlider("SpeedValue",{Text="Speed Value",Min=1,Max=200,Default=32,Increment=1})
+    utilityOptions.InfiniteJump=Movement:AddToggle("EnableInfiniteJump",{Text="Enable Infinite Jump",Default=false})
+    utilityOptions.JumpHeight=Movement:AddSlider("JumpHeight",{Text="Jump Height",Min=5,Max=150,Default=15,Increment=1,Suffix=" studs"})
+    utilityOptions.Spin=Movement:AddToggle("Spin",{Text="Spin",Default=false})
+    utilityOptions.SpinSpeed=Movement:AddSlider("SpinSpeed",{Text="Spin Speed",Min=0,Max=720,Default=180,Increment=5,Suffix="°/s"})
+
+    local Coordinates=Tabs.MiscPlayer:AddLeftSection("Coordinates","navigation")
+    Coordinates:AddButton({Id="CopyPosition",Text="Copy Position",Icon="save",Callback=function()
+        if playerUtilities then playerUtilities:CopyPosition() end
+    end})
+    utilityOptions.Position=Coordinates:AddInput("TweenPosition",{
+        Text="Position",Default="",Placeholder="X, Y, Z or CFrame.new(...)",Save=false,
+    })
+    utilityOptions.TweenSpeed=Coordinates:AddSlider("PositionTweenSpeed",{
+        Text="Tween Speed",Min=1,Max=300,Default=60,Increment=1,Suffix=" studs/s",
+    })
+    Coordinates:AddButton({Id="TweenToPosition",Text="Tween To",Icon="play",
+        Tooltip="Moves to Position at Tween Speed. Press again to stop.",
+        Callback=function() if playerUtilities then playerUtilities:TweenTo() end end,
+    })
+    utilityOptions.TweenStatus=Coordinates:AddReadout("PositionTweenStatus",{Text="Status",Default="Stopped",Split=.25,Save=false})
+
+    local Camera=Tabs.MiscPlayer:AddRightSection("Camera","eye")
+    utilityOptions.Freecam=Camera:AddToggle("Freecam",{Text="Freecam",Default=false,
+        Tooltip="WASD to move, Space/Ctrl vertically, right mouse to look, Shift for faster movement."})
+    utilityOptions.ShiftLock=Camera:AddToggle("ForceShiftLock",{Text="Force Shift Lock",Default=false,
+        Tooltip="Locks the cursor and offsets the camera while the Aetheris menu is closed."})
+    utilityOptions.FOV=Camera:AddToggle("CustomFOV",{Text="Custom FOV",Default=false})
+    utilityOptions.FOVValue=Camera:AddSlider("FieldOfView",{Text="Field Of View",Min=30,Max=120,Default=70,Increment=1,Suffix="°"})
+    utilityOptions.MaxZoom=Camera:AddToggle("MaxZoomDistance",{Text="Max Zoom Distance",Default=false})
+    utilityOptions.ZoomValue=Camera:AddSlider("ZoomDistance",{Text="Zoom Distance",Min=5,Max=5000,Default=500,Increment=5,Suffix=" studs"})
+
+    local Performance=Tabs.MiscPlayer:AddRightSection("Performance","activity")
+    utilityOptions.Performance=Performance:AddToggle("PerformanceMode",{Text="Performance Mode",Default=false,
+        Tooltip="Lowers graphics quality, water effects, shadows and visual effects. Restores prior settings when disabled."})
+    utilityOptions.FPSCap=Performance:AddToggle("EnableFPSCap",{Text="Enable FPS Cap",Default=false})
+    utilityOptions.FPSAmount=Performance:AddSlider("FPSAmount",{Text="FPS Amount",Min=15,Max=360,Default=120,Increment=1,Suffix=" FPS"})
+
+    local Utilities=Tabs.MiscPlayer:AddLeftSection("Utilities","sliders-horizontal")
+    utilityOptions.AntiFling=Utilities:AddToggle("AntiFling",{Text="Anti Fling",Default=false})
+    utilityOptions.AntiSit=Utilities:AddToggle("AntiSit",{Text="Anti Sit",Default=false})
+    utilityOptions.AutoRejoin=Utilities:AddToggle("AutoRejoin",{Text="Auto Rejoin",Default=false,
+        Tooltip="Attempts to rejoin after a disconnect. Requires an active client and a working connection."})
+    utilityOptions.AntiAFK=Utilities:AddToggle("MiscAntiAFK",{Text="Anti AFK",Default=Window.Options.AntiAFK.Value,Save=false})
+    utilityOptions.AutoUse=Utilities:AddToggle("AutoUseTool",{Text="Auto Use Tool",Default=false})
+    Utilities:AddButton({Id="Suicide",Text="Suicide",Icon="trash",Style="Destructive",Save=false,
+        Callback=function() if playerUtilities then playerUtilities:KillCharacter() end end,
+    })
+
+    local Ads=Tabs.MiscPlayer:AddRightSection("Ad rewards","play")
+    local rewards=readAdRewards()
+    utilityOptions.Ads=Ads:AddDropdown("AdsToClaim",{Text="Ads To Claim",Values=rewards,Multi=true,Default={},Placeholder="Select rewards"})
+    utilityOptions.AutoAds=Ads:AddToggle("AutoWatchAds",{Text="Auto Watch Ads",Default=false,
+        Tooltip="Starts selected, eligible free shop ads when available. Rewards require completing the normal ad."})
+    utilityOptions.AdStatus=Ads:AddReadout("AutoAdsStatus",{Text="Status",Default="Stopped",Split=.25,Save=false})
+end
+
 local players = game:GetService("Players")
 local me = players.LocalPlayer
 local input = game:GetService("UserInputService")
@@ -331,8 +422,9 @@ local function createOverrides()
         local properties=records[object]
         if not properties then properties={};records[object]=properties end
         if not properties[key] then properties[key]={original=current} end
-        properties[key].applied=value
         if current~=value then pcall(write,object,key,value) end
+        local applied,observed=pcall(read,object,key)
+        if applied then properties[key].applied=observed else properties[key].applied=value end
     end
     function state:Reset(group)
         local records=self.groups[group]
@@ -370,31 +462,36 @@ local function createWorldEffects(options)
     table.insert(controller.connections,workspace.DescendantAdded:Connect(register))
     function controller:Refresh()
         if self.dead then return end
-        if options.Particles.Value and not self.scannedParticles then
+        local performance=Window.PlayerUtilities and Window.PlayerUtilities.performance
+        local enabled={}
+        for _,name in ipairs({"Atmosphere","Fog","Blur","Particles","Shadows","Bright"}) do
+            enabled[name]=options[name].Value or (performance and name~="Bright")
+        end
+        if enabled.Particles and not self.scannedParticles then
             self.scannedParticles=true
             for _,object in ipairs(workspace:GetDescendants()) do register(object) end
         end
         for _,group in ipairs({"Atmosphere","Fog","Blur","Particles","Shadows","Bright"}) do
-            if not options[group].Value then overrides:Reset(group) end
+            if not enabled[group] then overrides:Reset(group) end
         end
         for object in pairs(self.targets) do
             if not object.Parent then self.targets[object]=nil
-            elseif object:IsA("Atmosphere") and options.Atmosphere.Value then
+            elseif object:IsA("Atmosphere") and enabled.Atmosphere then
                 overrides:Set("Atmosphere",object,"Density",0)
                 overrides:Set("Atmosphere",object,"Haze",0)
                 overrides:Set("Atmosphere",object,"Glare",0)
-            elseif object:IsA("BlurEffect") and options.Blur.Value then
+            elseif object:IsA("BlurEffect") and enabled.Blur then
                 overrides:Set("Blur",object,"Enabled",false)
-            elseif particle(object) and options.Particles.Value then
+            elseif particle(object) and enabled.Particles then
                 overrides:Set("Particles",object,"Enabled",false)
             end
         end
-        if options.Fog.Value then
+        if enabled.Fog then
             overrides:Set("Fog",lighting,"FogEnd",1000000000)
             overrides:Set("Fog",lighting,"FogStart",100000000)
         end
-        if options.Shadows.Value then overrides:Set("Shadows",lighting,"GlobalShadows",false) end
-        if options.Bright.Value then
+        if enabled.Shadows then overrides:Set("Shadows",lighting,"GlobalShadows",false) end
+        if enabled.Bright then
             overrides:Set("Bright",lighting,"Brightness",options.Intensity.Value)
             overrides:Set("Bright",lighting,"ClockTime",14)
             overrides:Set("Bright",lighting,"Ambient",Color3.new(1,1,1))
@@ -591,7 +688,7 @@ local function createPlayerMisc(options)
         end
         if humanoid.WalkSpeed<1 then overrides:Set("Stun",humanoid,"WalkSpeed",self.walkSpeed or 16) end
         if humanoid.JumpPower<1 then overrides:Set("Stun",humanoid,"JumpPower",self.jumpPower or 50) end
-        if humanoid.PlatformStand then overrides:Set("Stun",humanoid,"PlatformStand",false) end
+        if humanoid.PlatformStand and not (Window.PlayerUtilities and Window.PlayerUtilities.flying) then overrides:Set("Stun",humanoid,"PlatformStand",false) end
     end
     function controller:BindCharacter(character)
         self.lastSafe=nil;self.character=character
@@ -665,6 +762,592 @@ local function createPlayerMisc(options)
     controller:Update()
     return controller
 end
+
+
+local function createPlayerUtilities(options)
+    local controller={dead=false,connections={},flying=false,performance=false,flingGroups={},seatedStates=setmetatable({},{__mode="k"})}
+    local tweenService=game:GetService("TweenService")
+    local lighting=game:GetService("Lighting")
+    local guiService=game:GetService("GuiService")
+    local teleportService=game:GetService("TeleportService")
+    local httpService=game:GetService("HttpService")
+    local overrides=createOverrides()
+    local renderKey="AetherisPlayerUtilities_"..httpService:GenerateGUID(false)
+    local rejoinPath="Aetheris/GPORejoinResume.json"
+    local function watch(signal,callback) table.insert(controller.connections,signal:Connect(callback)) end
+    local function finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
+    local function notify(text) if not controller.dead and not Window.dead then Window:Notify("Player",text) end end
+    function controller:Character()
+        local character=me.Character
+        local root=character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        if root and humanoid and humanoid.Health>0 then return character,root,humanoid end
+    end
+    function controller:ParsePosition(text)
+        local values={}
+        local source=tostring(text or ""):gsub("Vector3%s*%.%s*new%s*%(","(")
+        for token in source:gmatch("[-+]?%d*%.?%d+[eE]?[-+]?%d*") do
+            local number=tonumber(token)
+            if not finite(number) or math.abs(number)>10000000 then return end
+            table.insert(values,number)
+        end
+        if #values~=3 and #values~=12 then return end
+        return Vector3.new(values[1],values[2],values[3])
+    end
+    function controller:CopyPosition()
+        local _,root=self:Character()
+        if not root then notify("Character unavailable.");return false end
+        local position=root.Position
+        local value=("%.3f, %.3f, %.3f"):format(position.X,position.Y,position.Z)
+        options.Position:SetValue(value)
+        if type(setclipboard)~="function" then notify("Position added to the input. Clipboard is unavailable.");return false end
+        local ok=pcall(setclipboard,value)
+        if ok then notify("Position copied.") else notify("Could not copy to the clipboard.") end
+        return ok
+    end
+    function controller:CancelTween(message)
+        local tween=self.tween;self.tween=nil
+        if tween then tween:Cancel();tween:Destroy() end
+        self.tweenRoot,self.destination=nil,nil
+        if not self.dead then options.TweenStatus:SetValue(message or "Stopped") end
+    end
+    function controller:PauseFarm()
+        local option=Window.Options.PeliFarm
+        if option and option.Value then option:SetValue(false) end
+    end
+    function controller:TweenTo(restart)
+        if self.tween and not restart then self:CancelTween();return false end
+        local destination=restart and self.destination or self:ParsePosition(options.Position.Value)
+        self:CancelTween()
+        if not destination then options.TweenStatus:SetValue("Invalid position");notify("Enter three coordinates or a CFrame with 3 or 12 numbers.");return false end
+        local _,root=self:Character()
+        if not root then options.TweenStatus:SetValue("Character unavailable");return false end
+        if options.Fly.Value then options.Fly:SetValue(false) end
+        self:PauseFarm()
+        self.destination=destination;self.tweenRoot=root
+        local duration=math.max(.03,(root.Position-destination).Magnitude/math.max(1,options.TweenSpeed.Value))
+        local tween=tweenService:Create(root,TweenInfo.new(duration,Enum.EasingStyle.Linear),{CFrame=CFrame.new(destination)*root.CFrame.Rotation})
+        self.tween=tween
+        options.TweenStatus:SetValue("Tweening")
+        tween.Completed:Once(function(state)
+            if self.dead or self.tween~=tween then return end
+            self.tween=nil;self.destination=nil;self.tweenRoot=nil;tween:Destroy()
+            options.TweenStatus:SetValue(state==Enum.PlaybackState.Completed and "Arrived" or "Stopped")
+        end)
+        tween:Play()
+        return true
+    end
+    function controller:StopFly()
+        self.flying=false
+        if self.flyVelocity then self.flyVelocity:Destroy();self.flyVelocity=nil end
+        if self.flyGyro then self.flyGyro:Destroy();self.flyGyro=nil end
+        self.flyRoot=nil
+        overrides:Reset("Fly")
+    end
+    function controller:StartFly(root,humanoid)
+        self:StopFly()
+        self:CancelTween()
+        self:PauseFarm()
+        local velocity=Instance.new("BodyVelocity")
+        velocity.Name="AetherisFlyVelocity";velocity.MaxForce=Vector3.new(100000000,100000000,100000000);velocity.P=30000
+        velocity.Velocity=Vector3.zero;velocity.Parent=root
+        local gyro=Instance.new("BodyGyro")
+        gyro.Name="AetherisFlyGyro";gyro.MaxTorque=Vector3.new(100000000,100000000,100000000);gyro.P=90000;gyro.D=1000
+        gyro.CFrame=root.CFrame;gyro.Parent=root
+        self.flyRoot,self.flyVelocity,self.flyGyro=root,velocity,gyro;self.flying=true
+        overrides:Set("Fly",humanoid,"PlatformStand",true)
+        overrides:Set("Fly",humanoid,"AutoRotate",false)
+    end
+    function controller:Direction(camera,flat)
+        if input:GetFocusedTextBox() or Window.blurred then return Vector3.zero end
+        local forward=camera and camera.CFrame.LookVector or Vector3.new(0,0,-1)
+        local right=camera and camera.CFrame.RightVector or Vector3.new(1,0,0)
+        if flat then
+            forward=Vector3.new(forward.X,0,forward.Z)
+            if forward.Magnitude>.01 then forward=forward.Unit end
+            right=Vector3.new(right.X,0,right.Z)
+            if right.Magnitude>.01 then right=right.Unit end
+        end
+        local direction=Vector3.zero
+        if input:IsKeyDown(Enum.KeyCode.W) then direction+=forward end
+        if input:IsKeyDown(Enum.KeyCode.S) then direction-=forward end
+        if input:IsKeyDown(Enum.KeyCode.D) then direction+=right end
+        if input:IsKeyDown(Enum.KeyCode.A) then direction-=right end
+        if input:IsKeyDown(Enum.KeyCode.Space) or input:IsKeyDown(Enum.KeyCode.E) then direction+=Vector3.yAxis end
+        if input:IsKeyDown(Enum.KeyCode.LeftControl) or input:IsKeyDown(Enum.KeyCode.Q) then direction-=Vector3.yAxis end
+        return direction.Magnitude>1 and direction.Unit or direction
+    end
+    function controller:InfiniteJump()
+        if self.dead or not options.InfiniteJump.Value or options.Fly.Value or options.Freecam.Value
+            or input:GetFocusedTextBox() or os.clock()-(self.lastJump or 0)<.12 then return false end
+        local _,root,humanoid=self:Character()
+        if not root then return false end
+        self.lastJump=os.clock()
+        local velocity=math.sqrt(2*workspace.Gravity*options.JumpHeight.Value)
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+        root.AssemblyLinearVelocity=Vector3.new(root.AssemblyLinearVelocity.X,velocity,root.AssemblyLinearVelocity.Z)
+        return true
+    end
+    function controller:RestoreSeats()
+        for humanoid,enabled in pairs(self.seatedStates) do
+            pcall(humanoid.SetStateEnabled,humanoid,Enum.HumanoidStateType.Seated,enabled)
+            self.seatedStates[humanoid]=nil
+        end
+    end
+    function controller:UpdateAntiFling(root)
+        local present={}
+        if options.AntiFling.Value and root then
+            for _,other in ipairs(players:GetPlayers()) do
+                if other~=me then
+                    local group="Fling"..other.UserId
+                    local character=other.Character
+                    local otherRoot=character and character:FindFirstChild("HumanoidRootPart")
+                    if otherRoot and (otherRoot.Position-root.Position).Magnitude<60 then
+                        present[group]=true;self.flingGroups[group]=true
+                        for _,part in ipairs(character:GetDescendants()) do
+                            if part:IsA("BasePart") then overrides:Set(group,part,"CanCollide",false) end
+                        end
+                    end
+                end
+            end
+        end
+        for group in pairs(self.flingGroups) do
+            if not present[group] then overrides:Reset(group);self.flingGroups[group]=nil end
+        end
+    end
+    function controller:UpdatePhysics(dt)
+        if self.dead then return end
+        local character,root,humanoid=self:Character()
+        if self.character~=character then
+            self.character=character;self:CancelTween();self:StopFly()
+            self:RestoreSeats();overrides:Reset("Speed");overrides:Reset("Spin")
+        end
+        if not root then self:StopFly();return end
+        dt=math.clamp(dt or 1/60,0,.1)
+        if options.Speed.Value then overrides:Set("Speed",humanoid,"WalkSpeed",options.SpeedValue.Value)
+        else overrides:Reset("Speed") end
+        if options.AntiSit.Value then
+            if self.seatedStates[humanoid]==nil then self.seatedStates[humanoid]=humanoid:GetStateEnabled(Enum.HumanoidStateType.Seated) end
+            humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated,false)
+            if humanoid.Sit then humanoid.Sit=false;humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end
+        else self:RestoreSeats() end
+        if options.Fly.Value then
+            if self.flyRoot~=root then self:StartFly(root,humanoid) end
+            overrides:Set("Fly",humanoid,"PlatformStand",true);overrides:Set("Fly",humanoid,"AutoRotate",false)
+            local direction=options.Freecam.Value and Vector3.zero or self:Direction(workspace.CurrentCamera,false)
+            self.flyVelocity.Velocity=options.FlyMethod.Value=="Velocity" and direction*options.FlySpeed.Value or Vector3.zero
+            local camera=workspace.CurrentCamera
+            if camera then self.flyGyro.CFrame=camera.CFrame.Rotation+root.Position end
+            if options.FlyMethod.Value=="CFrame" then root.CFrame+=direction*options.FlySpeed.Value*dt;root.AssemblyLinearVelocity=Vector3.zero end
+        elseif self.flying then self:StopFly() end
+        if options.Spin.Value and not self.flying and not self.tween then
+            overrides:Set("Spin",humanoid,"AutoRotate",false)
+            root.CFrame*=CFrame.Angles(0,math.rad(options.SpinSpeed.Value)*dt,0)
+        else overrides:Reset("Spin") end
+        if self.tweenRoot and self.tweenRoot~=root then self:CancelTween("Character changed") end
+        if options.AntiFling.Value then
+            if root.AssemblyAngularVelocity.Magnitude>50 then root.AssemblyAngularVelocity=Vector3.zero end
+            if root.AssemblyLinearVelocity.Magnitude>300 then root.AssemblyLinearVelocity=root.AssemblyLinearVelocity.Unit*120 end
+        end
+        self.flingElapsed=(self.flingElapsed or 0)+dt
+        if self.flingElapsed>=.2 then self.flingElapsed=0;self:UpdateAntiFling(root) end
+        if self.activeTool and (not options.AutoUse.Value or os.clock()>=(self.releaseToolAt or 0)) then
+            pcall(self.activeTool.Deactivate,self.activeTool);self.activeTool=nil
+        end
+        if options.AutoUse.Value and not input:GetFocusedTextBox() and os.clock()-(self.lastToolUse or 0)>=.3 then
+            local tool=character:FindFirstChildOfClass("Tool")
+            if tool and tool.Enabled then
+                self.lastToolUse=os.clock()
+                local ok=pcall(tool.Activate,tool)
+                if ok then self.activeTool=tool;self.releaseToolAt=os.clock()+.08 end
+            end
+        end
+    end
+    function controller:StopFreecam()
+        if self.freeCamera and self.freeCamera.Parent then
+            overrides:Reset("FreeCamera")
+            if self.freeSubject and self.freeSubject.Parent then self.freeCamera.CameraSubject=self.freeSubject
+            else
+                local _,_,humanoid=self:Character()
+                if humanoid then self.freeCamera.CameraSubject=humanoid end
+            end
+            if self.freeCameraType==Enum.CameraType.Scriptable then self.freeCamera.CFrame=self.freeStart end
+        else overrides:Reset("FreeCamera") end
+        self.freeCamera,self.freeSubject,self.freeFrame=nil,nil,nil
+        overrides:Reset("FreeMouse")
+    end
+    function controller:UpdateCamera(dt)
+        if self.dead then return end
+        local camera=workspace.CurrentCamera
+        if camera~=self.camera then
+            self:StopFreecam();overrides:Reset("FOV");self.camera=camera
+        end
+        if not camera then return end
+        dt=math.clamp(dt or 1/60,0,.1)
+        if options.Freecam.Value then
+            if self.freeCamera~=camera then
+                self.freeCamera=camera;self.freeSubject=camera.CameraSubject
+                self.freeCameraType=camera.CameraType;self.freeStart=camera.CFrame;self.freeFrame=camera.CFrame
+                local pitch,yaw=camera.CFrame:ToOrientation()
+                self.freePitch,self.freeYaw=pitch,yaw
+            end
+            overrides:Set("FreeCamera",camera,"CameraType",Enum.CameraType.Scriptable)
+            local direction=self:Direction({CFrame=self.freeFrame},false)
+            local speed=64*(input:IsKeyDown(Enum.KeyCode.LeftShift) and 3 or 1)
+            local position=self.freeFrame.Position+direction*speed*dt
+            self.freeFrame=CFrame.new(position)*CFrame.fromOrientation(self.freePitch,self.freeYaw,0)
+            camera.CFrame=self.freeFrame;camera.Focus=self.freeFrame*CFrame.new(0,0,-32)
+            if input:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) and not input:GetFocusedTextBox() then
+                overrides:Set("FreeMouse",input,"MouseBehavior",Enum.MouseBehavior.LockCurrentPosition)
+            else overrides:Reset("FreeMouse") end
+        elseif self.freeCamera then self:StopFreecam() end
+        if options.FOV.Value then overrides:Set("FOV",camera,"FieldOfView",options.FOVValue.Value)
+        else overrides:Reset("FOV") end
+        if options.MaxZoom.Value then overrides:Set("Zoom",me,"CameraMaxZoomDistance",math.max(me.CameraMinZoomDistance,options.ZoomValue.Value))
+        else overrides:Reset("Zoom") end
+        local _,root,humanoid=self:Character()
+        local lock=options.ShiftLock.Value and not options.Freecam.Value and not input:GetFocusedTextBox()
+            and (not Window.visible or Window.minimized)
+        if lock and root then
+            overrides:Set("ShiftLock",input,"MouseBehavior",Enum.MouseBehavior.LockCenter)
+            overrides:Set("ShiftLock",input,"MouseIconEnabled",false)
+            overrides:Set("ShiftLock",humanoid,"CameraOffset",Vector3.new(1.75,0,0))
+            if not self.flying and not self.tween and not options.Spin.Value then
+                overrides:Set("ShiftLock",humanoid,"AutoRotate",false)
+                local look=Vector3.new(camera.CFrame.LookVector.X,0,camera.CFrame.LookVector.Z)
+                if look.Magnitude>.001 then root.CFrame=CFrame.lookAt(root.Position,root.Position+look) end
+            end
+        else overrides:Reset("ShiftLock") end
+    end
+    function controller:RestoreQuality()
+        local previous=self.qualityState
+        self.qualityState=nil
+        if not previous then return end
+        if previous.user then pcall(function() previous.user.SavedQualityLevel=previous.userValue end) end
+        if previous.rendering then pcall(function() previous.rendering.QualityLevel=previous.renderValue end) end
+    end
+    function controller:SetPerformance(enabled)
+        self.performance=enabled
+        if enabled then
+            if not self.qualityState then
+                local previous={}
+                pcall(function() previous.rendering=settings().Rendering;previous.renderValue=previous.rendering.QualityLevel end)
+                pcall(function() previous.user=UserSettings():GetService("UserGameSettings");previous.userValue=previous.user.SavedQualityLevel end)
+                self.qualityState=previous
+            end
+            local previous=self.qualityState
+            if previous.user then overrides:Set("Quality",previous.user,"SavedQualityLevel",Enum.SavedQualitySetting.QualityLevel1) end
+            if previous.rendering then overrides:Set("Quality",previous.rendering,"QualityLevel",Enum.QualityLevel.Level01) end
+            local terrain=workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                overrides:Set("Quality",terrain,"WaterWaveSize",0)
+                overrides:Set("Quality",terrain,"WaterWaveSpeed",0)
+                overrides:Set("Quality",terrain,"WaterReflectance",0)
+            end
+        else overrides:Reset("Quality");self:RestoreQuality() end
+        if Window.WorldEffects then Window.WorldEffects:Refresh() end
+    end
+    function controller:SetFPSCap()
+        if options.FPSCap.Value then
+            if type(setfpscap)~="function" then options.FPSCap:SetValue(false);notify("FPS cap is unavailable in this runtime.");return end
+            if self.originalFPS==nil then
+                local ok,value=pcall(function() return type(getfpscap)=="function" and getfpscap() or 0 end)
+                self.originalFPS=ok and value or 0
+            end
+            pcall(setfpscap,options.FPSAmount.Value)
+        elseif self.originalFPS~=nil then
+            if type(setfpscap)=="function" then pcall(setfpscap,self.originalFPS) end
+            self.originalFPS=nil
+        end
+    end
+    function controller:KillCharacter()
+        local character,_,humanoid=self:Character()
+        if not character then notify("Character unavailable.");return false end
+        self:CancelTween();self:StopFly()
+        humanoid.Health=0
+        character:BreakJoints()
+        return true
+    end
+    function controller:ClearRejoinTicket()
+        if not self.ticketId then return end
+        local id=self.ticketId;self.ticketId=nil
+        if type(readfile)=="function" and type(writefile)=="function" then
+            local ok,data=pcall(function() return httpService:JSONDecode(readfile(rejoinPath)) end)
+            if ok and data.id==id then
+                if type(delfile)=="function" then pcall(delfile,rejoinPath) else pcall(writefile,rejoinPath,"{}") end
+            end
+        end
+    end
+    function controller:QueueRejoinResume()
+        local queue=queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+        if type(queue)~="function" or type(writefile)~="function" or type(readfile)~="function"
+            or type(isfolder)~="function" or type(makefolder)~="function" then return false end
+        self:ClearRejoinTicket()
+        local id=httpService:GenerateGUID(false)
+        self.ticketId=id
+        local ok=pcall(function()
+            if not isfolder("Aetheris") then makefolder("Aetheris") end
+            writefile(rejoinPath,httpService:JSONEncode({id=id,expires=os.time()+180}))
+            queue(([[
+                if not game:IsLoaded() then game.Loaded:Wait() end
+                local ok,data=pcall(function() return game:GetService("HttpService"):JSONDecode(readfile(%q)) end)
+                if ok and data.id==%q and data.expires>=os.time() then
+                    if delfile then pcall(delfile,%q) else writefile(%q,"{}") end
+                    getgenv().AetherisGPOAutoRejoinResume=true
+                    loadstring(game:HttpGet("https://raw.githubusercontent.com/zulquix/aetheris/main/games/gpo/gpo.lua"))()
+                end
+            ]]):format(rejoinPath,id,rejoinPath,rejoinPath))
+        end)
+        if not ok then self:ClearRejoinTicket() end
+        return ok
+    end
+    function controller:RequestRejoin()
+        self:QueueRejoinResume()
+        self.teleporting=true
+        self.transferStarted=false
+        teleportService:Teleport(game.PlaceId,me)
+        if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog) end
+        self.rejoinWatchdog=task.delay(15,function()
+            self.rejoinWatchdog=nil
+            if self.dead or not options.AutoRejoin.Value or not self.teleporting or self.transferStarted then return end
+            self.teleporting=false;self:ClearRejoinTicket();self:ScheduleRejoin()
+        end)
+    end
+    function controller:ScheduleRejoin()
+        if self.dead or not options.AutoRejoin.Value or self.rejoinTask or self.teleporting then return false end
+        self.rejoinTask=task.delay(math.min(30,2^math.min(5,(self.rejoinAttempts or 0)+1)),function()
+            self.rejoinTask=nil
+            if self.dead or not options.AutoRejoin.Value then return end
+            self.rejoinAttempts=(self.rejoinAttempts or 0)+1
+            local ok=pcall(self.RequestRejoin,self)
+            if not ok then
+                self.teleporting=false;self:ClearRejoinTicket()
+                self:ScheduleRejoin()
+            end
+        end)
+        return true
+    end
+    function controller:DisconnectMessage(message)
+        if self.dead or not options.AutoRejoin.Value then return false end
+        local ok,errorType=pcall(guiService.GetErrorType,guiService)
+        if not ok or errorType==Enum.ConnectionError.OK then return false end
+        if not message or message=="" then
+            local success,text=pcall(guiService.GetErrorMessage,guiService)
+            message=success and text or ""
+        end
+        if message=="" then return false end
+        return self:ScheduleRejoin()
+    end
+    function controller:CancelRejoin()
+        if self.rejoinTask then pcall(task.cancel,self.rejoinTask);self.rejoinTask=nil end
+        if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog);self.rejoinWatchdog=nil end
+        self.rejoinAttempts=0;self.teleporting=false;self.transferStarted=false;self:ClearRejoinTicket()
+    end
+    watch(input.JumpRequest,function() controller:InfiniteJump() end)
+    watch(input.InputChanged,function(event)
+        if controller.dead or not options.Freecam.Value or not controller.freeFrame or input:GetFocusedTextBox()
+            or not input:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+        if event.UserInputType==Enum.UserInputType.MouseMovement then
+            controller.freeYaw-=event.Delta.X*.003
+            controller.freePitch=math.clamp(controller.freePitch-event.Delta.Y*.003,-1.55,1.55)
+        end
+    end)
+    local ok,errorSignal=pcall(function() return guiService.ErrorMessageChanged end)
+    if ok then watch(errorSignal,function(message) controller:DisconnectMessage(message) end) end
+    watch(teleportService.TeleportInitFailed,function(player)
+        if player==me and controller.teleporting then
+            controller.teleporting=false;controller:ClearRejoinTicket();controller:ScheduleRejoin()
+        end
+    end)
+    watch(me.OnTeleport,function(state)
+        if not controller.teleporting then return end
+        if state==Enum.TeleportState.Started or state==Enum.TeleportState.WaitingForServer or state==Enum.TeleportState.InProgress then
+            controller.transferStarted=true
+        elseif state==Enum.TeleportState.Failed then
+            controller.transferStarted=false;controller.teleporting=false
+            controller:ClearRejoinTicket();controller:ScheduleRejoin()
+        end
+    end)
+    watch(me.CharacterAdded,function()
+        controller:CancelTween("Character changed");controller:StopFly();controller:RestoreSeats()
+        overrides:Reset("Speed");overrides:Reset("Spin");overrides:Reset("ShiftLock")
+    end)
+    options.Fly:OnChanged(function(enabled)
+        if not enabled then controller:StopFly() end
+        controller:UpdatePhysics(0)
+    end)
+    options.Speed:OnChanged(function() controller:UpdatePhysics(0) end)
+    options.SpeedValue:OnChanged(function() controller:UpdatePhysics(0) end)
+    options.AntiSit:OnChanged(function() controller:UpdatePhysics(0) end)
+    options.AntiFling:OnChanged(function()
+        local _,root=controller:Character();controller:UpdateAntiFling(root)
+    end)
+    options.Spin:OnChanged(function() controller:UpdatePhysics(0) end)
+    options.TweenSpeed:OnChanged(function() if controller.tween then controller:TweenTo(true) end end)
+    options.Freecam:OnChanged(function(enabled) if not enabled then controller:StopFreecam() end;controller:UpdateCamera(0) end)
+    for _,option in ipairs({options.FOV,options.FOVValue,options.MaxZoom,options.ZoomValue,options.ShiftLock}) do
+        option:OnChanged(function() controller:UpdateCamera(0) end)
+    end
+    options.Performance:OnChanged(function(enabled) controller:SetPerformance(enabled) end)
+    options.FPSCap:OnChanged(function() controller:SetFPSCap() end)
+    options.FPSAmount:OnChanged(function() if options.FPSCap.Value then controller:SetFPSCap() end end)
+    options.AutoRejoin:OnChanged(function(enabled)
+        if enabled then controller:DisconnectMessage() else controller:CancelRejoin() end
+    end)
+    local homeAFK=Window.Options.AntiAFK
+    options.AntiAFK:OnChanged(function(value) if not controller.afkSync then
+        controller.afkSync=true;homeAFK:SetValue(value);controller.afkSync=false
+    end end)
+    homeAFK:OnChanged(function(value) if not controller.dead and not controller.afkSync then
+        controller.afkSync=true;options.AntiAFK:SetValue(value);controller.afkSync=false
+    end end)
+    watch(run.PreSimulation,function(dt) controller:UpdatePhysics(dt) end)
+    run:BindToRenderStep(renderKey,Enum.RenderPriority.Camera.Value+1,function(dt) controller:UpdateCamera(dt) end)
+    function controller:Destroy()
+        if self.dead then return end
+        self.dead=true
+        run:UnbindFromRenderStep(renderKey)
+        for _,connection in ipairs(self.connections) do connection:Disconnect() end
+        table.clear(self.connections)
+        self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
+        if self.activeTool then pcall(self.activeTool.Deactivate,self.activeTool);self.activeTool=nil end
+        if self.rejoinTask then pcall(task.cancel,self.rejoinTask);self.rejoinTask=nil end
+        if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog);self.rejoinWatchdog=nil end
+        if not self.teleporting then self:ClearRejoinTicket() end
+        if self.originalFPS~=nil and type(setfpscap)=="function" then pcall(setfpscap,self.originalFPS);self.originalFPS=nil end
+        self.performance=false;overrides:Destroy();self:RestoreQuality()
+        if Window.WorldEffects then Window.WorldEffects:Refresh() end
+    end
+    return controller
+end
+
+
+
+local function createAutoAds(options)
+    local controller={dead=false,connections={},nextCheck=0,cursor=0,generation=0,pending=false}
+    local rs=game:GetService("ReplicatedStorage")
+    local adService=game:GetService("AdService")
+    local function status(text) if not controller.dead then options.AdStatus:SetValue(text) end end
+    function controller:RefreshCatalog()
+        local names,rewards=readAdRewards()
+        self.rewards=rewards
+        local existing=options.Ads.Values
+        local changed=#names~=#existing
+        if not changed then for i,name in ipairs(names) do if name~=existing[i] then changed=true;break end end end
+        if changed then options.Ads:SetItems(names,options.Ads.Value,true) end
+    end
+    function controller:Level()
+        local folder=rs:FindFirstChild("Stats"..me.Name)
+        local stats=folder and folder:FindFirstChild("Stats")
+        local level=stats and stats:FindFirstChild("Level")
+        return level and tonumber(level.Value)
+    end
+    function controller:IsAvailable()
+        local result=adService:GetAdAvailabilityNowAsync(Enum.AdFormat.RewardedVideo)
+        return result and result.AdAvailabilityResult==Enum.AdAvailabilityResult.IsAvailable,
+            result and tostring(result.AdAvailabilityResult)
+    end
+    function controller:RequestAd(name)
+        local modules=rs:FindFirstChild("Modules")
+        local client=modules and modules:FindFirstChild("Client")
+        local ui=client and client:FindFirstChild("UIController")
+        local guis=ui and ui:FindFirstChild("Guis")
+        local core=guis and guis:FindFirstChild("Core")
+        local source=core and core:FindFirstChild("Shop")
+        if not source then return false end
+        local shop=require(source)
+        if not shop.Initialized or not shop:CanWatchAd() or not shop:OpenADShop() then return false end
+        local playerGui=me:FindFirstChildOfClass("PlayerGui")
+        local shopGui=playerGui and playerGui:FindFirstChild("Shop")
+        local main=shopGui and shopGui:FindFirstChild("Main")
+        local list=main and main:FindFirstChild("List")
+        local adShop=list and list:FindFirstChild("ADShop")
+        local item=adShop and adShop:FindFirstChild(name)
+        local body=item and item:FindFirstChild("Main")
+        local button=body and body:FindFirstChild("Button")
+        if not button or not button:IsA("GuiButton") then return false end
+        if self.dead or not options.AutoAds.Value or not table.find(options.Ads.Value,name) then return false end
+        if type(firesignal)=="function" then firesignal(button.Activated);return true end
+        if type(getconnections)=="function" then
+            local fired=false
+            for _,connection in ipairs(getconnections(button.Activated)) do
+                if connection.Connected~=false and type(connection.Fire)=="function" then connection:Fire();fired=true end
+            end
+            return fired
+        end
+        return false
+    end
+    function controller:Check()
+        if self.dead or not options.AutoAds.Value or self.worker or self.pending or os.clock()<self.nextCheck then return false end
+        local selected=options.Ads.Value
+        if type(selected)~="table" or #selected==0 then status("Select ad rewards");return false end
+        local level=self:Level()
+        if not level then status("Waiting for player data");return false end
+        self:RefreshCatalog()
+        local eligible={}
+        for _,name in ipairs(selected) do
+            local reward=self.rewards[name]
+            if reward and level>=reward.Level then table.insert(eligible,name) end
+        end
+        if #eligible==0 then status("Level requirement not met");return false end
+        self.nextCheck=os.clock()+30
+        self.generation+=1
+        local generation=self.generation
+        status("Checking available ads")
+        self.worker=task.defer(function()
+            local ok,available=pcall(self.IsAvailable,self)
+            if self.dead or not options.AutoAds.Value or generation~=self.generation then self.worker=nil;return end
+            if not ok or not available then
+                status("No ad available");self.worker=nil;return
+            end
+            self.cursor=self.cursor%#eligible+1
+            local name=eligible[self.cursor]
+            self.pending=true;self.pendingSince=os.clock()
+            local success,started=pcall(self.RequestAd,self,name)
+            if not success or not started then
+                self.pending=false;status("Waiting for shop ad")
+            else status("Waiting for ad completion") end
+            self.worker=nil
+        end)
+        return true
+    end
+    local function finish()
+        if controller.dead or not controller.pending then return end
+        controller.pending=false;controller.nextCheck=os.clock()+10
+        status(options.AutoAds.Value and "Waiting for next ad" or "Stopped")
+    end
+    local events=rs:FindFirstChild("Events")
+    local remote=events and events:FindFirstChild("ADShop")
+    if remote and remote:IsA("RemoteEvent") then table.insert(controller.connections,remote.OnClientEvent:Connect(finish)) end
+    local ok,closed=pcall(function() return adService.VideoAdClosed end)
+    if ok then table.insert(controller.connections,closed:Connect(finish)) end
+    options.AutoAds:OnChanged(function(enabled)
+        controller.generation+=1;controller.nextCheck=0
+        if not enabled then status("Stopped") else controller:Check() end
+    end)
+    options.Ads:OnChanged(function() controller.generation+=1;controller.nextCheck=0;if not controller.pending then controller:Check() end end)
+    local elapsed=0
+    table.insert(controller.connections,run.Heartbeat:Connect(function(dt)
+        elapsed+=dt
+        if elapsed<1 then return end
+        elapsed=0
+        if controller.pending and os.clock()-(controller.pendingSince or 0)>120 then
+            controller.pending=false;controller.nextCheck=os.clock()+30
+            status("Ad timed out; waiting")
+        end
+        controller:Check()
+    end))
+    function controller:Destroy()
+        if self.dead then return end
+        self.dead=true;self.generation+=1
+        for _,connection in ipairs(self.connections) do connection:Disconnect() end
+        table.clear(self.connections)
+        if self.worker then pcall(task.cancel,self.worker);self.worker=nil end
+    end
+    controller:RefreshCatalog()
+    return controller
+end
+
 
 local function createPlayerESP(options,environment)
     environment=environment or {}
@@ -2885,6 +3568,10 @@ local autoStats=createAutoStats(statOptions)
 Window.WorldEffects=worldEffects
 Window.PlayerMisc=playerMisc
 Window.AutoStats=autoStats
+playerUtilities=createPlayerUtilities(utilityOptions)
+Window.PlayerUtilities=playerUtilities
+local autoAds=createAutoAds(utilityOptions)
+Window.AutoAds=autoAds
 
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
@@ -2933,6 +3620,8 @@ Window.gui.Destroying:Once(function()
     worldEffects:Destroy()
     playerMisc:Destroy()
     autoStats:Destroy()
+    playerUtilities:Destroy()
+    autoAds:Destroy()
     espPreview:Destroy()
     espRenderer:Destroy()
     entityRenderer:Destroy()
@@ -3031,6 +3720,11 @@ Session:AddButton({
 
 Tabs.Profiles:BuildProfiles()
 Window:LoadAutoloadConfig()
+
+if getgenv and getgenv().AetherisGPOAutoRejoinResume then
+    getgenv().AetherisGPOAutoRejoinResume=nil
+    utilityOptions.AutoRejoin:SetValue(true)
+end
 
 local resume = getgenv and getgenv().AetherisGPOPeliResume
 if type(resume) == "table" and resume.expires and resume.expires >= os.time() then
