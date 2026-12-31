@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/58e478ab004e7110e690de1f6cf5daa1a46ad11f/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/2baa615f10ea6e5b3f5e4abfcaa213f4955f5a91/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -372,6 +372,7 @@ do
     })
     utilityOptions.BoatSpeedValue=Boat:AddSlider("BoatSpeedValue",{
         Text="Max Speed",Min=50,Max=150,Default=100,Increment=1,Suffix=" m/s",
+        Tooltip="Top speed in both forward and reverse.",
     })
     utilityOptions.BoatInstantBrake=Boat:AddToggle("BoatInstantBrake",{
         Text="Instant Brake",Default=false,
@@ -384,12 +385,9 @@ do
     utilityOptions.BoatAcceleration=Boat:AddSlider("BoatAccelerationRate",{
         Text="Acceleration",Min=5,Max=100,Default=25,Increment=1,Suffix=" m/s/s",Visible=false,
     })
-    utilityOptions.BoatReverse=Boat:AddToggle("BoatCustomReverse",{
-        Text="Custom Reverse Limit",Default=false,
-        Tooltip="Sets a reverse speed ceiling, up to half your forward Max Speed.",
-    })
-    utilityOptions.BoatReverseValue=Boat:AddSlider("BoatReverseLimit",{
-        Text="Reverse Limit",Min=10,Max=75,Default=25,Increment=1,Suffix=" m/s",Visible=false,
+    utilityOptions.BoatTurnSpeed=Boat:AddSlider("BoatTurnSpeed",{
+        Text="Turn Speed",Min=5,Max=180,Default=30,Increment=1,Suffix=" deg/s",
+        Tooltip="Steering speed while Boat Speed is enabled.",
     })
     utilityOptions.BoatCurrentSpeed=Boat:AddReadout("BoatCurrentSpeed",{
         Text="Current speed",Default="-",Save=false,Split=.4,
@@ -996,6 +994,7 @@ local function createPlayerUtilities(options)
     local function notify(text) if not controller.dead and not Window.dead then Window:Notify("Player",text) end end
     function controller:StopBoat()
         local state,original,character=self.boatState,self.boatOriginalMax,self.boatCharacter
+        self:ReleaseBoatTurn()
         overrides:Reset("BoatAcceleration");overrides:Reset("BoatBrake")
         overrides:Reset("BoatSpeed")
         if state and not state.done and state.Driver==character and finite(original) then
@@ -1003,6 +1002,31 @@ local function createPlayerUtilities(options)
         end
         self.boatSeat,self.boatState,self.boatCharacter,self.boatOriginalMax=nil,nil,nil,nil
         self.boatMotionSpeed=nil
+    end
+    function controller:ReleaseBoatTurn()
+        local gyro,part,seat,target=self.boatTurnGyro,self.boatTurnPart,self.boatTurnSeat,self.boatTurnTarget
+        self.boatTurnGyro,self.boatTurnPart,self.boatTurnSeat,self.boatTurnTarget=nil,nil,nil,nil
+        if gyro and gyro.Parent==part and part.Parent and seat and target
+            and (not seat.Occupant or seat.Occupant.Parent==self.boatCharacter)
+            and gyro.CFrame==target then
+            -- Hold the current heading; restoring an old heading would turn the boat back.
+            gyro.CFrame=part.CFrame.Rotation+gyro.CFrame.Position
+        end
+    end
+    function controller:TurnBoat(state,seat,dt)
+        local part=state.MainPart
+        local gyro=part and part:FindFirstChild("BodyGyro")
+        local steer=math.clamp(tonumber(seat.SteerFloat) or 0,-1,1)
+        if not gyro or not gyro:IsA("BodyGyro") or math.abs(steer)<.01 then self:ReleaseBoatTurn();return end
+        if self.boatTurnGyro~=gyro then
+            self:ReleaseBoatTurn()
+            self.boatTurnGyro,self.boatTurnPart,self.boatTurnSeat=gyro,part,seat
+            self.boatTurnTarget=gyro.CFrame
+        end
+        local rate=math.clamp(tonumber(options.BoatTurnSpeed.Value) or 30,5,180)
+        local rotation=CFrame.Angles(0,-steer*math.rad(rate)*dt,0)*self.boatTurnTarget.Rotation
+        self.boatTurnTarget=rotation+gyro.CFrame.Position
+        gyro.CFrame=self.boatTurnTarget
     end
     function controller:BrakeBoat(state)
         state.Speed=0;self.boatMotionSpeed=0
@@ -1070,6 +1094,7 @@ local function createPlayerUtilities(options)
         if self.boatSeat~=seat then self:StopBoat();self.boatSeat=seat;self.nextBoatScan=0 end
         local state=self.boatState
         if not state or state.done or state.Driver~=character or state.Seat~=seat then
+            self:ReleaseBoatTurn()
             if os.clock()<(self.nextBoatScan or 0) then return end
             self.nextBoatScan=os.clock()+.5
             state=self:FindBoatController(seat,character)
@@ -1078,12 +1103,12 @@ local function createPlayerUtilities(options)
             self.boatMotionSpeed=tonumber(state.Speed) or 0
         end
         local target=math.clamp(tonumber(options.BoatSpeedValue.Value) or 100,50,150)
-        local reverse=options.BoatReverse.Value and math.min(target/2,options.BoatReverseValue.Value) or target/2
         local throttle=seat.ThrottleFloat
         local gradual=options.BoatGradual.Value
         dt=math.clamp(dt or 0,0,.1)
         overrides:Set("BoatSpeed",seat,"MaxSpeed",target)
-        overrides:Set("BoatSpeed",state,"MaxSpeed",target)
+        -- Native reverse is half this cached limit, so double it only while reversing.
+        overrides:Set("BoatSpeed",state,"MaxSpeed",throttle<0 and target*2 or target)
         -- Suppress native acceleration only while our ramp is active; idle braking stays native.
         if gradual then
             overrides:Set("BoatAcceleration",state,"Accel",0)
@@ -1095,15 +1120,15 @@ local function createPlayerUtilities(options)
             self:BrakeBoat(state);current=0
         end
         if throttle~=0 then
-            local desired=throttle>0 and target or -reverse
+            local desired=throttle>0 and target or -target
             if gradual then
                 local rate=math.clamp(tonumber(options.BoatAcceleration.Value) or 25,5,100)
                 current+=math.clamp(desired-current,-rate*dt,rate*dt)
-                state.Speed=math.clamp(current,-reverse,target)
-            elseif throttle>0 then state.Speed=target
-            else state.Speed=math.max(-reverse,tonumber(state.Speed) or 0) end
+                state.Speed=math.clamp(current,-target,target)
+            else state.Speed=desired end
             self.boatMotionSpeed=state.Speed
         else self.boatMotionSpeed=tonumber(state.Speed) or 0 end
+        self:TurnBoat(state,seat,dt)
         local part=state.MainPart
         local velocity=part and part.AssemblyLinearVelocity
         local measured=velocity and Vector3.new(velocity.X,0,velocity.Z).Magnitude or math.abs(state.Speed)
@@ -1553,10 +1578,7 @@ local function createPlayerUtilities(options)
         controller.boatMotionSpeed=nil;controller:UpdateBoat()
     end)
     options.BoatAcceleration:OnChanged(function() controller:UpdateBoat() end)
-    options.BoatReverse:OnChanged(function(value)
-        options.BoatReverseValue:SetVisible(value);controller:UpdateBoat()
-    end)
-    options.BoatReverseValue:OnChanged(function() controller:UpdateBoat() end)
+    options.BoatTurnSpeed:OnChanged(function() controller:UpdateBoat() end)
     options.Speed:OnChanged(function() controller:UpdatePhysics(0) end)
     options.SpeedValue:OnChanged(function() controller:UpdatePhysics(0) end)
     options.AntiSit:OnChanged(function() controller:UpdatePhysics(0) end)
@@ -4048,7 +4070,7 @@ local Appearance = Tabs.Preferences:AddLeftSection("Appearance", "palette")
 local Theme = Appearance:AddDropdown("Preset", {
     Text = "Theme",
     Values = { "Aetheris", "Silver", "Graphite", "Iris", "Rose", "Glacier" },
-    Default = "Glacier",
+    Default = "Aetheris",
     Save = false,
 })
 
