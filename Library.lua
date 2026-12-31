@@ -2467,7 +2467,7 @@ function Library:CreateWindow(o)
         notifications=o.Notifications~=false,activeToasts={},
         tabs={},categories={},categoryMap={},Options={},Flags={},ConfigIgnore={},binds={},styles={},motion={},events={},
         ConfigFolder=o.ConfigFolder or (isfolder and isfolder("Axiom/configs") and "Axiom/configs" or "Aetheris/configs"),Storage=o.Storage},Window)
-    w:SetAccent(o.Accent or o.Theme or "Glacier")
+    w:SetAccent(o.Accent or o.Theme or "Aetheris")
     prepareAtlas(w)
     local parent=o.Parent or (gethui and gethui()) or player:WaitForChild("PlayerGui")
     if o.SingletonId then
