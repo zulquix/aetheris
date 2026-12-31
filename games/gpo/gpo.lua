@@ -264,7 +264,7 @@ local statDefinitions = {
     { key="GunMastery", label="Gun Mastery" },
     { key="SwordMastery", label="Sword Mastery" },
 }
-local miscOptions, statOptions, worldOptions = {}, {Rows={}}, {}
+local miscOptions, statOptions, worldOptions = {}, {Rows={},Goals={}}, {}
 do
     local Player = Tabs.MiscPlayer:AddLeftSection("Player", "user")
     for _,entry in ipairs({
@@ -278,20 +278,31 @@ do
     local names={}
     for _,entry in ipairs(statDefinitions) do table.insert(names,entry.label) end
     statOptions.Selected=Auto:AddDropdown("AutoStatSelected",{
-        Text="Stat to upgrade",Values=names,AllowNull=true,Placeholder="Select a stat",
+        Text="Stats to upgrade",Values=names,Multi=true,Default={},Placeholder="Select stats",
     })
+    local normalizeSelection=statOptions.Selected.normalize
+    function statOptions.Selected:normalize(value)
+        return normalizeSelection(self,type(value)=="string" and {value} or value)
+    end
+    for _,entry in ipairs(statDefinitions) do
+        statOptions.Goals[entry.key]=Auto:AddInput("AutoStatGoal"..entry.key,{
+            Text=entry.label.." target",Default="0",Placeholder="Final stat value",
+            Tooltip="Final total for your build. A target of 0 leaves this stat unchanged.",
+        })
+    end
     statOptions.Enabled=Auto:AddToggle("AutoStats",{
         Text="Auto upgrade",Default=false,
-        Tooltip="Spends available skill points on the selected stat, one point at a time.",
+        Tooltip="Rotates through selected stats, one point at a time, until each reaches its saved target.",
     })
     statOptions.Status=Auto:AddReadout("AutoStatsStatus",{Text="Status",Default="Stopped",Save=false,Split=.28})
+    statOptions.Progress=Auto:AddReadout("AutoStatsProgress",{Text="Build",Default="Set stat targets",Save=false,Split=.25})
     local Stats = Tabs.MiscPlayer:AddRightSection("Player stats", "chart-no-axes-column")
-    statOptions.Level=Stats:AddReadout("StatLevel",{Text="Level",Default="—",Save=false})
-    statOptions.Points=Stats:AddReadout("StatSkillPoints",{Text="Available points",Default="—",Save=false})
+    statOptions.Level=Stats:AddReadout("StatLevel",{Text="Level",Default="-",Save=false})
+    statOptions.Points=Stats:AddReadout("StatSkillPoints",{Text="Available points",Default="-",Save=false})
     Stats:AddDivider()
     for _,entry in ipairs(statDefinitions) do
         statOptions.Rows[entry.key]=Stats:AddReadout("StatValue"..entry.key,{
-            Text=entry.label,Default="—",Split=.69,Save=false,
+            Text=entry.label,Default="-",Split=.69,Save=false,
         })
     end
     local Effects=Tabs.World:AddLeftSection("World effects","sun")
@@ -336,6 +347,13 @@ local utilityOptions = {}
 local playerUtilities
 do
     local Movement=Tabs.MiscPlayer:AddLeftSection("Movement","bolt")
+    Movement:AddButton({Id="InjectMovement",Text="Inject",Icon="bolt",Save=false,
+        Tooltip="Bypasses the client floor-wait check while Fly or Speed is active. Server movement checks still apply.",
+        Callback=function() if playerUtilities then playerUtilities:InjectMovement() end end,
+    })
+    utilityOptions.InjectionStatus=Movement:AddReadout("MovementInjectionStatus",{
+        Text="Client check",Default="Not injected",Save=false,Split=.35,
+    })
     utilityOptions.Fly=Movement:AddToggle("EnableFly",{Text="Enable Fly",Default=false})
     utilityOptions.FlyMethod=Movement:AddDropdown("FlyMethod",{Text="Fly Method",Values={"Velocity","CFrame"},Default="Velocity"})
     utilityOptions.FlySpeed=Movement:AddSlider("FlySpeed",{Text="Fly Speed",Min=1,Max=300,Default=60,Increment=1,Suffix=" studs/s"})
@@ -345,7 +363,7 @@ do
     utilityOptions.InfiniteJump=Movement:AddToggle("EnableInfiniteJump",{Text="Enable Infinite Jump",Default=false})
     utilityOptions.JumpHeight=Movement:AddSlider("JumpHeight",{Text="Jump Height",Min=5,Max=150,Default=15,Increment=1,Suffix=" studs"})
     utilityOptions.Spin=Movement:AddToggle("Spin",{Text="Spin",Default=false})
-    utilityOptions.SpinSpeed=Movement:AddSlider("SpinSpeed",{Text="Spin Speed",Min=0,Max=720,Default=180,Increment=5,Suffix="°/s"})
+    utilityOptions.SpinSpeed=Movement:AddSlider("SpinSpeed",{Text="Spin Speed",Min=0,Max=720,Default=180,Increment=5,Suffix="�/s"})
 
     local Coordinates=Tabs.MiscPlayer:AddLeftSection("Coordinates","navigation")
     Coordinates:AddButton({Id="CopyPosition",Text="Copy Position",Icon="save",Callback=function()
@@ -369,7 +387,7 @@ do
     utilityOptions.ShiftLock=Camera:AddToggle("ForceShiftLock",{Text="Force Shift Lock",Default=false,
         Tooltip="Locks the cursor and offsets the camera while the Aetheris menu is closed."})
     utilityOptions.FOV=Camera:AddToggle("CustomFOV",{Text="Custom FOV",Default=false})
-    utilityOptions.FOVValue=Camera:AddSlider("FieldOfView",{Text="Field Of View",Min=30,Max=120,Default=70,Increment=1,Suffix="°"})
+    utilityOptions.FOVValue=Camera:AddSlider("FieldOfView",{Text="Field Of View",Min=30,Max=120,Default=70,Increment=1,Suffix="�"})
     utilityOptions.MaxZoom=Camera:AddToggle("MaxZoomDistance",{Text="Max Zoom Distance",Default=false})
     utilityOptions.ZoomValue=Camera:AddSlider("ZoomDistance",{Text="Zoom Distance",Min=5,Max=5000,Default=500,Increment=5,Suffix=" studs"})
 
@@ -386,7 +404,7 @@ do
         Tooltip="Attempts to rejoin after a disconnect. Requires an active client and a working connection."})
     utilityOptions.AntiAFK=Utilities:AddToggle("MiscAntiAFK",{Text="Anti AFK",Default=Window.Options.AntiAFK.Value,Save=false})
     utilityOptions.AutoUse=Utilities:AddToggle("AutoUseTool",{Text="Auto Use Tool",Default=false})
-    Utilities:AddButton({Id="Suicide",Text="Suicide",Icon="trash",Style="Destructive",Save=false,
+    Utilities:AddButton({Id="Suicide",Text="Suicide",Icon="trash",Save=false,
         Callback=function() if playerUtilities then playerUtilities:KillCharacter() end end,
     })
 
@@ -516,10 +534,16 @@ local function createWorldEffects(options)
 end
 
 local function createAutoStats(options)
-    local controller={dead=false,pending=nil,lastRequest=0}
+    local controller={dead=false,pending=nil,lastRequest=0,cursor=0}
     local rs=game:GetService("ReplicatedStorage")
-    local names={}
-    for _,entry in ipairs(statDefinitions) do names[entry.label]=entry.key end
+    function controller:IsSelected(label)
+        local selected=options.Selected.Value
+        return type(selected)=="table" and (table.find(selected,label)~=nil or selected[label]==true)
+            or selected==label
+    end
+    function controller:RefreshGoals()
+        for _,entry in ipairs(statDefinitions) do options.Goals[entry.key]:SetVisible(self:IsSelected(entry.label)) end
+    end
     function controller:Stats()
         local folder=rs:FindFirstChild("Stats"..me.Name)
         return folder and folder:FindFirstChild("Stats")
@@ -538,36 +562,77 @@ local function createAutoStats(options)
             local entry=stats and stats:FindFirstChild(key)
             return entry and entry:IsA("ValueBase") and tonumber(entry.Value)
         end
-        options.Level:SetValue(value("Level") or "—")
+        options.Level:SetValue(value("Level") or "-")
         local points=value("SkillPoints")
-        options.Points:SetValue(points or "—")
-        for _,entry in ipairs(statDefinitions) do options.Rows[entry.key]:SetValue(value(entry.key) or "—") end
-        if not options.Enabled.Value then self.pending=nil;options.Status:SetValue("Stopped");return end
-        local key=names[options.Selected.Value]
-        if not key then self.pending=nil;options.Status:SetValue("Select a stat");return end
-        if not stats or points==nil then options.Status:SetValue("Waiting for stats");return end
-        local current=value(key)
-        if current==nil then options.Status:SetValue("Stat unavailable");return end
+        options.Points:SetValue(points or "-")
+        for _,entry in ipairs(statDefinitions) do options.Rows[entry.key]:SetValue(value(entry.key) or "-") end
+        local candidates,selected,configured,completed,remaining={},0,0,0,0
+        local invalid,unavailable
+        for index,entry in ipairs(statDefinitions) do
+            if self:IsSelected(entry.label) then
+                selected+=1
+                local goal=tonumber(options.Goals[entry.key].Value)
+                if not goal or goal~=goal or goal>1000000000 or goal<0 or goal%1~=0 then
+                    invalid=entry.label
+                elseif goal>0 then
+                    configured+=1
+                    local current=value(entry.key)
+                    if current==nil then unavailable=entry.label
+                    elseif current>=goal then completed+=1
+                    else
+                        remaining+=goal-current
+                        table.insert(candidates,{index=index,key=entry.key,label=entry.label,value=current,goal=goal})
+                    end
+                end
+            end
+        end
+        options.Progress:SetValue(configured>0 and ("%d/%d targets � %d points left"):format(completed,configured,remaining)
+            or "Set stat targets")
+        -- Resolve the exact in-flight stat even if the selection or goal was edited.
         if self.pending then
-            if current>self.pending.value or points<self.pending.points then
+            local current=value(self.pending.key)
+            if stats and stats~=self.pending.stats then
+                self.pending=nil;options.Enabled:SetValue(false);options.Status:SetValue("Stats changed; review build");return
+            elseif current and current>self.pending.value then
                 self.pending=nil
             elseif os.clock()-self.pending.time>=3 then
-                options.Enabled:SetValue(false)
+                if options.Enabled.Value then options.Enabled:SetValue(false) end
                 options.Status:SetValue("Upgrade not confirmed")
-                Window:Notify("Auto stats","Upgrade was not confirmed. The stat may be capped or unavailable.")
+                if not self.pending.warned then
+                    self.pending.warned=true
+                    Window:Notify("Auto stats","Upgrade was not confirmed. Waiting for that request before spending more points.")
+                end
                 return
             else options.Status:SetValue("Confirming upgrade");return end
         end
+        if not options.Enabled.Value then
+            options.Status:SetValue(configured>0 and not invalid and not unavailable and #candidates==0 and "Build complete" or "Stopped")
+            return
+        end
+        if selected==0 then options.Status:SetValue("Select stats");return end
+        if invalid then options.Status:SetValue("Invalid target: "..invalid);return end
+        if configured==0 then options.Status:SetValue("Set stat targets");return end
+        if not stats or points==nil then options.Status:SetValue("Waiting for stats");return end
+        if unavailable then options.Status:SetValue("Waiting for "..unavailable);return end
+        if #candidates==0 then
+            options.Enabled:SetValue(false)
+            options.Status:SetValue("Build complete")
+            Window:Notify("Auto stats","All selected stats reached their build targets.")
+            return
+        end
         if points<=0 then options.Status:SetValue("Waiting for points");return end
         if os.clock()-self.lastRequest<.5 then return end
-        local ok,sent=pcall(self.SendUpgrade,self,key)
+        local candidate=candidates[1]
+        for _,entry in ipairs(candidates) do if entry.index>self.cursor then candidate=entry;break end end
+        local ok,sent=pcall(self.SendUpgrade,self,candidate.key)
         if not ok or not sent then options.Status:SetValue("Upgrade unavailable");return end
-        self.lastRequest=os.clock()
-        self.pending={key=key,value=current,points=points,time=self.lastRequest}
-        options.Status:SetValue("Upgrading "..options.Selected.Value)
+        self.lastRequest=os.clock();self.cursor=candidate.index
+        self.pending={key=candidate.key,value=candidate.value,stats=stats,time=self.lastRequest}
+        options.Status:SetValue(("%s  %d"):format(candidate.label,candidate.goal))
     end
-    options.Enabled:OnChanged(function() controller.pending=nil;controller:Update() end)
-    options.Selected:OnChanged(function() controller.pending=nil;controller:Update() end)
+    options.Enabled:OnChanged(function() controller:Update() end)
+    options.Selected:OnChanged(function() controller:RefreshGoals();controller:Update() end)
+    for _,goal in pairs(options.Goals) do goal:OnChanged(function() controller:Update() end) end
     local elapsed=0
     controller.connection=run.Heartbeat:Connect(function(dt)
         elapsed+=dt
@@ -577,7 +642,7 @@ local function createAutoStats(options)
         if self.dead then return end
         self.dead=true;self.connection:Disconnect();self.pending=nil
     end
-    controller:Update()
+    controller:RefreshGoals();controller:Update()
     return controller
 end
 
@@ -771,12 +836,49 @@ local function createPlayerUtilities(options)
     local guiService=game:GetService("GuiService")
     local teleportService=game:GetService("TeleportService")
     local httpService=game:GetService("HttpService")
+    local actions=game:GetService("ContextActionService")
     local overrides=createOverrides()
     local renderKey="AetherisPlayerUtilities_"..httpService:GenerateGUID(false)
+    local freeInputKey=renderKey.."_FreecamInput"
     local rejoinPath="Aetheris/GPORejoinResume.json"
     local function watch(signal,callback) table.insert(controller.connections,signal:Connect(callback)) end
     local function finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
     local function notify(text) if not controller.dead and not Window.dead then Window:Notify("Player",text) end end
+    function controller:RemoveMovementInjection()
+        local injection=self.movementInjection;self.movementInjection=nil
+        if injection then
+            local ok,current=pcall(getcallbackvalue,injection.remote,"OnClientInvoke")
+            if ok and current==injection.callback then injection.remote.OnClientInvoke=injection.original end
+        end
+    end
+    function controller:InjectMovement()
+        if type(getcallbackvalue)~="function" then notify("Client callback inspection is unavailable.");return false end
+        local events=game:GetService("ReplicatedStorage"):FindFirstChild("Events")
+        local remote=events and events:FindFirstChild("IsTouchingFloor")
+        if not remote or not remote:IsA("RemoteFunction") then
+            options.InjectionStatus:SetValue("Check unavailable");notify("The client floor check is unavailable.");return false
+        end
+        local ok,original=pcall(getcallbackvalue,remote,"OnClientInvoke")
+        if not ok or type(original)~="function" then options.InjectionStatus:SetValue("Check not ready");return false end
+        if self.movementInjection and original==self.movementInjection.callback then return true end
+        self:RemoveMovementInjection()
+        local injection={remote=remote,original=original}
+        local envOk,environment=pcall(getfenv,original)
+        local globals=envOk and environment._G or _G
+        injection.callback=function(...)
+            if not self.dead and self.movementInjection==injection and (options.Fly.Value or options.Speed.Value) then
+                local record=globals and globals.RecordIncomingRemoteFunction
+                if type(record)=="function" then pcall(record,remote,...) end
+                return true
+            end
+            return original(...)
+        end
+        remote.OnClientInvoke=injection.callback
+        self.movementInjection=injection
+        options.InjectionStatus:SetValue("Floor check injected")
+        notify("Client floor check injected. Server flight, speed and teleport limits still apply.")
+        return true
+    end
     function controller:Character()
         local character=me.Character
         local root=character and character:FindFirstChild("HumanoidRootPart")
@@ -816,6 +918,7 @@ local function createPlayerUtilities(options)
         if option and option.Value then option:SetValue(false) end
     end
     function controller:TweenTo(restart)
+        if options.Freecam.Value then notify("Turn off Freecam before moving the character.");return false end
         if self.tween and not restart then self:CancelTween();return false end
         local destination=restart and self.destination or self:ParsePosition(options.Position.Value)
         self:CancelTween()
@@ -922,8 +1025,16 @@ local function createPlayerUtilities(options)
             self.character=character;self:CancelTween();self:StopFly()
             self:RestoreSeats();overrides:Reset("Speed");overrides:Reset("Spin")
         end
-        if not root then self:StopFly();return end
+        if not root then self:StopFly();self:ReleaseFreecamCharacter();return end
         dt=math.clamp(dt or 1/60,0,.1)
+        if options.Freecam.Value then
+            if self.tween then self:CancelTween() end
+            if self.flying then self:StopFly() end
+            self:PauseFarm()
+            overrides:Reset("Speed");overrides:Reset("Spin");overrides:Reset("ShiftLock")
+            self:HoldFreecamCharacter(root,humanoid)
+            return
+        elseif self.freeRoot or self.freeInputBound then self:ReleaseFreecamCharacter() end
         if options.Speed.Value then overrides:Set("Speed",humanoid,"WalkSpeed",options.SpeedValue.Value)
         else overrides:Reset("Speed") end
         if options.AntiSit.Value then
@@ -963,10 +1074,42 @@ local function createPlayerUtilities(options)
             end
         end
     end
+    function controller:ReleaseFreecamCharacter()
+        if self.freeInputBound then actions:UnbindAction(freeInputKey);self.freeInputBound=false end
+        overrides:Reset("FreeCharacter")
+        self.freeRoot=nil
+    end
+    function controller:HoldFreecamCharacter(root,humanoid)
+        if self.freeRoot~=root then
+            overrides:Reset("FreeCharacter")
+            self.freeRoot=root
+        end
+        if not self.freeInputBound then
+            actions:BindActionAtPriority(freeInputKey,function() return Enum.ContextActionResult.Sink end,
+                false,Enum.ContextActionPriority.High.Value+1,
+                Enum.PlayerActions.CharacterForward,Enum.PlayerActions.CharacterBackward,
+                Enum.PlayerActions.CharacterLeft,Enum.PlayerActions.CharacterRight,Enum.PlayerActions.CharacterJump,
+                Enum.KeyCode.W,Enum.KeyCode.A,Enum.KeyCode.S,Enum.KeyCode.D,
+                Enum.KeyCode.Space,Enum.KeyCode.E,Enum.KeyCode.Q,Enum.KeyCode.LeftControl,
+                Enum.KeyCode.Thumbstick1,Enum.KeyCode.ButtonA)
+            self.freeInputBound=true
+        end
+        -- Camera input still uses UserInputService; character input and movers stop here.
+        overrides:Set("FreeCharacter",root,"Anchored",true)
+        overrides:Set("FreeCharacter",humanoid,"AutoRotate",false)
+        humanoid:Move(Vector3.zero,false)
+        humanoid.Jump=false
+        root.AssemblyLinearVelocity=Vector3.zero
+        root.AssemblyAngularVelocity=Vector3.zero
+    end
     function controller:StopFreecam()
+        self:ReleaseFreecamCharacter()
         if self.freeCamera and self.freeCamera.Parent then
             overrides:Reset("FreeCamera")
-            if self.freeSubject and self.freeSubject.Parent then self.freeCamera.CameraSubject=self.freeSubject
+            local _,_,currentHumanoid=self:Character()
+            if currentHumanoid and (not self.freeSubject or self.freeSubject:IsA("Humanoid")) then
+                self.freeCamera.CameraSubject=currentHumanoid
+            elseif self.freeSubject and self.freeSubject.Parent then self.freeCamera.CameraSubject=self.freeSubject
             else
                 local _,_,humanoid=self:Character()
                 if humanoid then self.freeCamera.CameraSubject=humanoid end
@@ -981,6 +1124,7 @@ local function createPlayerUtilities(options)
         local camera=workspace.CurrentCamera
         if camera~=self.camera then
             self:StopFreecam();overrides:Reset("FOV");self.camera=camera
+            if options.Freecam.Value then self:UpdatePhysics(0) end
         end
         if not camera then return end
         dt=math.clamp(dt or 1/60,0,.1)
@@ -1061,12 +1205,32 @@ local function createPlayerUtilities(options)
         end
     end
     function controller:KillCharacter()
-        local character,_,humanoid=self:Character()
+        local character=me.Character
         if not character then notify("Character unavailable.");return false end
-        self:CancelTween();self:StopFly()
-        humanoid.Health=0
-        character:BreakJoints()
+        if self.resetCharacter then notify("Already waiting for respawn.");return false end
+        local events=game:GetService("ReplicatedStorage"):FindFirstChild("Events")
+        local reset=events and events:FindFirstChild("KnockedOut")
+        if not reset or not reset:IsA("RemoteEvent") then notify("The game reset handler is unavailable.");return false end
+        self:PauseFarm()
+        for _,option in ipairs({options.Freecam,options.Fly,options.Speed,options.Spin,options.InfiniteJump,options.AutoUse}) do
+            if option.Value then option:SetValue(false) end
+        end
+        self:CancelTween();self:StopFly();self:StopFreecam()
+        self.resetCharacter=character
+        self.resetTask=task.delay(15,function()
+            self.resetTask=nil;self.resetCharacter=nil
+            if not self.dead then notify("The server has not respawned you. Reset may be blocked by your current game state.") end
+        end)
+        -- The game's resetBindable handler sends this exact self-reset request.
+        -- Local Health/BreakJoints only produces a local death or knocked state.
+        local ok,err=pcall(reset.FireServer,reset,"self")
+        if not ok then self:CancelReset();notify("Reset request failed: "..tostring(err));return false end
+        notify("Reset requested. Waiting for the server to respawn you.")
         return true
+    end
+    function controller:CancelReset()
+        if self.resetTask then task.cancel(self.resetTask);self.resetTask=nil end
+        self.resetCharacter=nil
     end
     function controller:ClearRejoinTicket()
         if not self.ticketId then return end
@@ -1169,6 +1333,10 @@ local function createPlayerUtilities(options)
         end
     end)
     watch(me.CharacterAdded,function()
+        local requested=controller.resetCharacter~=nil
+        controller:CancelReset()
+        if requested then notify("Respawned.") end
+        controller:StopFreecam()
         controller:CancelTween("Character changed");controller:StopFly();controller:RestoreSeats()
         overrides:Reset("Speed");overrides:Reset("Spin");overrides:Reset("ShiftLock")
     end)
@@ -1184,7 +1352,10 @@ local function createPlayerUtilities(options)
     end)
     options.Spin:OnChanged(function() controller:UpdatePhysics(0) end)
     options.TweenSpeed:OnChanged(function() if controller.tween then controller:TweenTo(true) end end)
-    options.Freecam:OnChanged(function(enabled) if not enabled then controller:StopFreecam() end;controller:UpdateCamera(0) end)
+    options.Freecam:OnChanged(function(enabled)
+        if not enabled then controller:StopFreecam() end
+        controller:UpdatePhysics(0);controller:UpdateCamera(0)
+    end)
     for _,option in ipairs({options.FOV,options.FOVValue,options.MaxZoom,options.ZoomValue,options.ShiftLock}) do
         option:OnChanged(function() controller:UpdateCamera(0) end)
     end
@@ -1209,7 +1380,7 @@ local function createPlayerUtilities(options)
         run:UnbindFromRenderStep(renderKey)
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
         table.clear(self.connections)
-        self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
+        self:RemoveMovementInjection();self:CancelReset();self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
         if self.activeTool then pcall(self.activeTool.Deactivate,self.activeTool);self.activeTool=nil end
         if self.rejoinTask then pcall(task.cancel,self.rejoinTask);self.rejoinTask=nil end
         if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog);self.rejoinWatchdog=nil end
@@ -1477,7 +1648,7 @@ local function createPlayerESP(options,environment)
         e.tracer=frame(e.group,"Tracer")
         e.tracer.AnchorPoint=V(.5,.5);e.tracer.BackgroundTransparency=.15
         e.arrow=text(e.group,"OffscreenArrow",22)
-        e.arrow.AnchorPoint=V(.5,.5);e.arrow.Size=U(26,26);e.arrow.Text="▲"
+        e.arrow.AnchorPoint=V(.5,.5);e.arrow.Size=U(26,26);e.arrow.Text=""
         e.arrowDistance=text(e.group,"ArrowDistance",12);e.arrowDistance.AnchorPoint=V(.5,0)
         e.nextBounds=0;e.nextText=0
         renderer.entries[other]=e
@@ -1530,8 +1701,8 @@ local function createPlayerESP(options,environment)
         return viewport*.5+direction*scale,math.deg(math.atan2(direction.Y,direction.X))+90
     end
     local function healthLabel(value)
-        if value==math.huge then return "∞" end
-        if value~=value then return "—" end
+        if value==math.huge then return "�" end
+        if value~=value then return "-" end
         return string.format("%.0f",math.ceil(math.max(0,value)))
     end
     local function healthColor(ratio)
@@ -1928,7 +2099,7 @@ local function createESPPreview(window,page,options,environment)
     local title=text(header,"Title",environment.Title or "ESP Preview",16)
     title.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
     title.TextXAlignment=Enum.TextXAlignment.Left;title.Position=U(56,12);title.Size=UDim2.new(1,-104,0,22)
-    local subtitle=text(header,"Subtitle",environment.Subtitle or "Your avatar  ·  R6",10,Color3.fromRGB(130,130,130))
+    local subtitle=text(header,"Subtitle",environment.Subtitle or "Your avatar  �  R6",10,Color3.fromRGB(130,130,130))
     subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.Position=U(57,34);subtitle.Size=UDim2.new(1,-100,0,14)
     local reset=make("TextButton",header,{Name="Reset",Text="",TextSize=25,
         FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json"),TextColor3=Color3.fromRGB(203,203,203),
@@ -2102,11 +2273,11 @@ local function createESPPreview(window,page,options,environment)
         BorderSizePixel=0,Size=UDim2.fromScale(1,1),ZIndex=4})
     local capture=make("TextButton",stage,{Name="OrbitInput",Text="",BackgroundTransparency=1,
         Size=UDim2.fromScale(1,1),AutoButtonColor=false,Selectable=false,ZIndex=8,Active=true})
-    local status=text(stage,"Status",environment.EntityPreview and "Loading NPC preview…" or "Loading your avatar…",12,Color3.fromRGB(165,165,165))
+    local status=text(stage,"Status",environment.EntityPreview and "Loading NPC preview." or "Loading your avatar.",12,Color3.fromRGB(165,165,165))
     status.Position=UDim2.fromScale(0,.46);status.Size=UDim2.new(1,0,0,34);status.ZIndex=9
     local footer=make("Frame",panel,{Name="Footer",BackgroundTransparency=1,
         Position=UDim2.new(0,14,1,-43),Size=UDim2.new(1,-28,0,30)})
-    local hint=text(footer,"Hint","Drag to rotate  ·  Scroll to zoom",10,Color3.fromRGB(118,118,118))
+    local hint=text(footer,"Hint","Drag to rotate  �  Scroll to zoom",10,Color3.fromRGB(118,118,118))
     hint.Position=U(0,0);hint.Size=UDim2.new(1,0,0,15)
     local stateLabel=text(footer,"State","",10,Color3.fromRGB(152,152,152))
     stateLabel.Position=U(0,16);stateLabel.Size=UDim2.new(1,0,0,14)
@@ -2202,7 +2373,7 @@ local function createESPPreview(window,page,options,environment)
     function preview:LoadAvatar()
         self.generation+=1
         local generation=self.generation
-        status.Visible=true;status.Text=environment.EntityPreview and "Loading NPC preview…" or "Loading your avatar…"
+        status.Visible=true;status.Text=environment.EntityPreview and "Loading NPC preview." or "Loading your avatar."
         task.spawn(function()
             local description
             local ok,model=pcall(function()
@@ -3581,7 +3752,7 @@ local entityRenderer=createPlayerESP(entityOptions,{
     GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
 })
 local entityPreview=createESPPreview(Window,Tabs.Entities,entityOptions,{
-    EntityPreview=true,PanelName="EntityESPPreview",Title="Entity ESP Preview",Subtitle="NPC  ·  Live model",
+    EntityPreview=true,PanelName="EntityESPPreview",Title="Entity ESP Preview",Subtitle="NPC  �  Live model",
     AvatarFactory=function() return entityRoster:CreatePreviewModel() end,
     GetWeaponName=function() return entityRoster:Weapon(entityRoster.previewSource) end,
     GetSourceHumanoid=function()
@@ -3737,3 +3908,4 @@ if type(resume) == "table" and resume.expires and resume.expires >= os.time() th
 end
 
 return Window
+
