@@ -670,58 +670,89 @@ function Section:AddSlider(id,o)
     local measure=game:GetService("TextService")
     local minimum=measure:GetTextSize(valueText(lo),13,Enum.Font.BuilderSansMedium,V(10000,1000)).X
     local maximum=measure:GetTextSize(valueText(hi),13,Enum.Font.BuilderSansMedium,V(10000,1000)).X
-    local valueWidth=math.clamp(math.ceil(math.max(minimum,maximum))+18,52,144)
+    local valueWidth=math.clamp(math.ceil(math.max(minimum,maximum))+8,28,144)
     label(c.node,o.Text or id,0,0,U(1,-valueWidth-12,0,20),0,14)
     local b,bg,valueLine=inputField(c.node,"",0,0,valueWidth,21,w,5)
     bg.Name="SliderValueField"
     b.Name="SliderValue"
+    bg.BackgroundTransparency=1
+    valueLine.Transparency=1
     right(bg,0,0)
-    b.Size=U(1,-10,1,0)
-    b.TextXAlignment=Enum.TextXAlignment.Center
+    b.Size=U(1,-6,1,0)
+    b.Position=offset(3,0)
+    b.TextXAlignment=Enum.TextXAlignment.Right
     b.TextSize=13
     b.FontFace=face("SemiBold")
-    b.TextColor3=dim
+    b.TextColor3=ink
     local rail=frame(c.node,0,21,U(1,0,0,25))
     rail.Name="SliderRail"
-    local bar=frame(rail,6,11,U(1,-12,0,4),0,hex("252525"),2)
+    local bar=frame(rail,28,11,U(1,-56,0,3),0,hex("303036"),2)
     bar.Name="SliderTrack"
-    local filled=track(bar,0,4)
+    local filled=track(bar,0,3)
     filled.Name="SliderFill"
-    filled.BackgroundColor3=white
-    w:fill(filled)
+    w:paint(filled,function(win) filled.BackgroundColor3=win.Accent end)
     local thumb=frame(bar,0,0,0,0)
     thumb.Name="SliderHandle"
-    local knob=frame(thumb,0,0,10,10,ink,5)
+    local knob=frame(thumb,0,0,11,11,ink,6)
     knob.Name="SliderThumb"
     knob.AnchorPoint=V(.5,.5)
     local knobLine=stroke(knob,black,.45)
-    local halo=frame(knob,0,0,22,22,w.Accent,11)
+    local halo=frame(knob,0,0,21,21,w.Accent,11)
     halo.Name="SliderHalo"
     halo.AnchorPoint=V(.5,.5);halo.Position=U(.5,0,.5,0)
     halo.BackgroundTransparency=1;halo.ZIndex=0
-    local center=frame(knob,0,0,3,3,w.Accent,2)
-    center.AnchorPoint=V(.5,.5);center.Position=U(.5,0,.5,0)
-    local area=frame(rail,6,0,U(1,-12,1,0))
+    local area=frame(rail,28,0,U(1,-56,1,0))
     area.Name="SliderHit"
     area.ZIndex=3
     local hovered,editing=false,false
     local function feedback()
         local active=c.dragging or editing
         local hot=hovered or active
-        w:animate(knob,{Size=active and offset(12,12) or hot and offset(11,11) or offset(10,10)},.13)
-        w:animate(halo,{BackgroundTransparency=active and .87 or hot and .94 or 1},.13)
-        w:animate(b,{TextColor3=hot and ink or dim},.13)
-        w:animate(bg,{BackgroundColor3=hot and hex("1B1B1B") or field},.13)
-        w:animate(valueLine,{Color=active and w.Accent or hot and hex("505050") or edge,
-            Transparency=active and .34 or hot and .35 or .73},.13)
-        w:animate(knobLine,{Color=active and w.Accent or black,Transparency=active and .15 or .45},.13)
+        w:animate(knob,{Size=active and offset(13,13) or hot and offset(12,12) or offset(11,11)},.13)
+        w:animate(halo,{BackgroundTransparency=active and .93 or hot and .97 or 1},.13)
+        w:animate(b,{TextColor3=ink},.13)
+        w:animate(bg,{BackgroundTransparency=editing and .1 or 1},.13)
+        w:animate(valueLine,{Color=hex("505050"),Transparency=editing and .45 or 1},.13)
+        w:animate(knobLine,{Color=black,Transparency=active and .2 or .45},.13)
     end
     c.node.MouseEnter:Connect(function() hovered=true;feedback() end)
     c.node.MouseLeave:Connect(function() hovered=false;feedback() end)
     w:paint(halo,function(win)
-        halo.BackgroundColor3=win.Accent;center.BackgroundColor3=win.Accent
-        feedback()
+        halo.BackgroundColor3=win.Accent
+        knob.BackgroundColor3=win.Accent
     end)
+    local function stepButton(direction)
+        local holder=frame(rail,0,3,20,20,hex("202024"),10)
+        holder.Name=direction<0 and "SliderDecrease" or "SliderIncrease"
+        if direction>0 then right(holder,0,3) end
+        local glyph=label(holder,direction<0 and "-" or "+",0,0,U(1,0,1,0),0,13,dim,"SemiBold","Center")
+        local buttonHovered=false
+        w:paint(glyph,function(win) glyph.TextColor3=buttonHovered and win.Accent or dim end)
+        local button=hit(holder,function()
+            if c.disabled or hi==lo then return end
+            w:stopDrag()
+            local nextValue=direction<0 and math.max(lo,c.Value-step) or math.min(hi,c.Value+step)
+            -- The maximum can sit between increments; stepping back still moves one notch.
+            if direction<0 and c.Value==hi then
+                nextValue=math.max(lo,lo+(math.ceil((hi-lo)/step)-1)*step)
+            end
+            c:SetValue(nextValue)
+        end)
+        button.Name="SliderStepButton"
+        button.MouseEnter:Connect(function()
+            buttonHovered=true
+            w:animate(holder,{BackgroundColor3=hex("303035")},.12)
+            w:animate(glyph,{TextColor3=w.Accent},.12)
+        end)
+        button.MouseLeave:Connect(function()
+            buttonHovered=false
+            w:animate(holder,{BackgroundColor3=hex("202024")},.12)
+            w:animate(glyph,{TextColor3=dim},.12)
+        end)
+        return holder,glyph
+    end
+    local decrease,decreaseGlyph=stepButton(-1)
+    local increase,increaseGlyph=stepButton(1)
     function c:normalize(v)
         v=clamp(v,lo,hi)
         return v==hi and hi or clamp(lo+math.round((v-lo)/step)*step,lo,hi)
@@ -740,6 +771,8 @@ function Section:AddSlider(id,o)
             w:animate(thumb,thumbProps,.12)
         end
         if not b:IsFocused() then b.Text=valueText(self.Value) end
+        decreaseGlyph.TextTransparency=self.Value<=lo and .55 or 0
+        increaseGlyph.TextTransparency=self.Value>=hi and .55 or 0
     end
     drag(w,area,function(t) c:SetValue(lo+(hi-lo)*t) end,function(active)
         c.dragging=active;feedback()
