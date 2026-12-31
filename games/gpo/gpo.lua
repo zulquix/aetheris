@@ -106,12 +106,6 @@ do
         Text = "Fists kill aura", Default = false, Save = false,
         Tooltip = "Equips Melee and attacks nearby mobs. Uses the selected mob type, or all enemies when no mob is selected. Overrides Auto Equip while enabled.",
     })
-    entityFarmOptions.AuraRange = equip:AddSlider("EntityFarmAuraRange", {
-        Text = "Attack range", Min = 1, Max = 5, Default = 5, Increment = .5, Suffix = " studs",
-    })
-    entityFarmOptions.AuraStatus = equip:AddReadout("EntityFarmAuraStatus", {
-        Text = "Status", Default = "Disabled", Save = false,
-    })
 end
 local espOptions = {}
 do
@@ -2293,11 +2287,9 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
     local input = environment.Input or game:GetService("UserInputService")
     local replicated = game:GetService("ReplicatedStorage")
     local http = game:GetService("HttpService")
-    local aura = { dead = false, generation = 0, nextAttack = 0 }
+    local aura = { dead = false, generation = 0, nextAttack = 0, inFlight = 0 }
     local function status(value)
-        if not aura.dead and options.AuraStatus and options.AuraStatus.Value ~= value then
-            options.AuraStatus:SetValue(value)
-        end
+        if not aura.dead then aura.status = value end
     end
     function aura:Active(token, character)
         return not self.dead and options.FistsAura.Value and self.generation == token
@@ -2355,72 +2347,96 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
         animations = animations and animations:FindFirstChild("Melee")
         local dash = animations and animations:FindFirstChild("Dash")
         if not remote or not remote:IsA("RemoteFunction") or not dash or not dash:IsA("Animation") then return nil end
-        return { remote = remote, animations = animations, reach = 5, cooldown = .35, hitDelay = 0 }
+        return { remote = remote, animations = animations, reach = 5, cooldown = .25, hitDelay = 0 }
     end
     local function send(context, payload, swingId)
         if environment.Send then return environment.Send(context, payload, swingId) end
         return context.remote:InvokeServer(payload, swingId)
     end
     function aura:Step()
-        if self.dead or not options.FistsAura.Value or self.busy or os.clock() < self.nextAttack then return end
+        if self.dead or not options.FistsAura.Value or self.busy or self.inFlight >= 2 or os.clock() < self.nextAttack then return end
         if input:GetFocusedTextBox() or input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
         local character = player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
         local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not humanoid or humanoid.Health <= 0 or not root then status("Waiting for character"); return end
+        if not humanoid or humanoid.Health <= 0 or not root then
+            self.nextAttack = os.clock() + .1; status("Waiting for character"); return
+        end
         local melee = character:FindFirstChild("Melee")
-        if not melee or not melee:IsA("Tool") then status("Waiting for Melee"); return end
-        local radius = math.clamp(tonumber(options.AuraRange.Value) or 5, 1, 5)
-        if #self:Targets(character, root, radius) == 0 then status("Waiting for nearby mobs"); return end
+        if not melee or not melee:IsA("Tool") then
+            self.nextAttack = os.clock() + .1; status("Waiting for Melee"); return
+        end
+        local radius = 5
+        if #self:Targets(character, root, radius) == 0 then
+            self.nextAttack = os.clock() + .1; status("Waiting for nearby mobs"); return
+        end
         self.busy = true
         local token = self.generation
         task.spawn(function()
-            local ok, err = pcall(function()
+            local prepared, prepareError = pcall(function()
                 local context = resolve(character)
                 if not self:Active(token, character) then return end
                 if not context then status("Attack unavailable"); self.nextAttack = os.clock() + 1; return end
-                if context.blocked then status("Waiting for combat cooldown"); return end
                 local reach = math.min(radius, context.reach)
-                local targets = self:Targets(character, root, reach)
-                if #targets == 0 then status("Waiting for nearby mobs"); return end
+                if #self:Targets(character, root, reach) == 0 then
+                    self.nextAttack = os.clock() + .1; status("Waiting for nearby mobs"); return
+                end
                 local animation = context.animations:FindFirstChild("Dash")
-                if not animation then status("Attack unavailable"); return end
+                if not animation then status("Attack unavailable"); self.nextAttack = os.clock() + 1; return end
                 local swingId = http:GenerateGUID(true)
                 self.lastSwing = os.clock()
-                self.nextAttack = self.lastSwing + context.cooldown
-                status("Sending hit to " .. targets[1].model.Name)
-                -- Match the captured Dash swing exactly; never load or play a local animation.
-                send(context, { "swingsfx", "Melee", 1, "Ground", true, animation, 2, 1.5 }, swingId)
-                if not self:Active(token, character) then return end
-                local delay = context.cooldown * context.hitDelay
-                if delay > 0 then task.wait(delay) end
-                if not self:Active(token, character) or humanoid.Health <= 0 or melee.Parent ~= character then return end
-                targets = self:Targets(character, root, reach)
-                local parts, healthBefore = {}, {}
-                for _, target in ipairs(targets) do
-                    table.insert(parts, target.part)
-                    local targetHumanoid = target.model:FindFirstChildOfClass("Humanoid")
-                    if targetHumanoid then healthBefore[targetHumanoid] = targetHumanoid.Health end
+                self.nextAttack = self.lastSwing + math.max(.25, context.cooldown or .25)
+                self.inFlight += 1
+                local ticket = { remaining = 2, failed = false }
+                local function finished()
+                    ticket.remaining -= 1
+                    if ticket.remaining == 0 then self.inFlight = math.max(0, self.inFlight - 1) end
                 end
-                if #parts > 0 then
-                    self.lastSwingId = swingId
-                    self.sentBatches = (self.sentBatches or 0) + 1
-                    send(context, { "damage", parts, "Melee", { 1, "Ground", "Melee" }, true, root.CFrame }, swingId)
-                    task.wait(.12)
-                    if not self:Active(token, character) then return end
-                    local confirmed = 0
-                    for targetHumanoid, health in pairs(healthBefore) do
-                        if targetHumanoid.Health < health then confirmed += 1 end
+                -- Initiate the captured swing first. Its network reply must not delay the hit.
+                task.spawn(function()
+                    local ok, err = pcall(function()
+                        if not self:Active(token, character) then return end
+                        self.sentSwings = (self.sentSwings or 0) + 1
+                        send(context, { "swingsfx", "Melee", 1, "Ground", true, animation, 2, 1.5 }, swingId)
+                    end)
+                    if not ok then
+                        ticket.failed = true
+                        if self:Active(token, character) then self.lastError = tostring(err) end
                     end
-                    self.confirmedHits = (self.confirmedHits or 0) + confirmed
-                    status(confirmed > 0 and ("Damage confirmed: " .. targets[1].model.Name) or "Hit sent; damage unconfirmed")
-                end
+                    finished()
+                end)
+                task.defer(function()
+                    local ok, err = pcall(function()
+                        if ticket.failed or not self:Active(token, character) or humanoid.Health <= 0 or melee.Parent ~= character then return end
+                        local targets = self:Targets(character, root, reach)
+                        local parts, healthBefore = {}, {}
+                        for _, target in ipairs(targets) do
+                            table.insert(parts, target.part)
+                            local targetHumanoid = target.model:FindFirstChildOfClass("Humanoid")
+                            if targetHumanoid then healthBefore[targetHumanoid] = targetHumanoid.Health end
+                        end
+                        if #parts == 0 then return end
+                        self.lastSwingId = swingId
+                        self.sentBatches = (self.sentBatches or 0) + 1
+                        send(context, { "damage", parts, "Melee", { 1, "Ground", "Melee" }, true, root.CFrame }, swingId)
+                        -- Observe health asynchronously; confirmation never blocks the next hit.
+                        task.delay(.12, function()
+                            if not self:Active(token, character) then return end
+                            local confirmed = 0
+                            for targetHumanoid, health in pairs(healthBefore) do
+                                if targetHumanoid.Health < health then confirmed += 1 end
+                            end
+                            self.confirmedHits = (self.confirmedHits or 0) + confirmed
+                            status(confirmed > 0 and "Damage confirmed" or "Hit sent")
+                        end)
+                    end)
+                    if not ok and self:Active(token, character) then self.lastError = tostring(err); status("Attack unavailable") end
+                    finished()
+                end)
             end)
             self.busy = false
-            if not ok and self:Active(token, character) then
-                self.lastError = tostring(err)
-                self.nextAttack = os.clock() + 1
-                status("Attack unavailable")
+            if not prepared and self:Active(token, character) then
+                self.lastError = tostring(prepareError); self.nextAttack = os.clock() + 1; status("Attack unavailable")
             end
         end)
     end
@@ -2432,17 +2448,12 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
         autoEquip:Sync()
         if options.FistsAura.Value then
             status("Waiting for nearby mobs")
-            local elapsed = 0
-            self.heartbeat = run.Heartbeat:Connect(function(dt)
-                elapsed += dt
-                if elapsed >= .1 then elapsed = 0; self:Step() end
-            end)
+            self.heartbeat = run.Heartbeat:Connect(function() self:Step() end)
             self:Step()
         else status("Disabled") end
     end
     options.FistsAura:OnChanged(function() aura:Sync() end)
     options.Mob:OnChanged(function() aura:Sync() end)
-    options.AuraRange:OnChanged(function() aura:Sync() end)
     function aura:Destroy()
         if self.dead then return end
         self.dead = true
