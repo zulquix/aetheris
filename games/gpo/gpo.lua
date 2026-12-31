@@ -93,6 +93,17 @@ do
         Text = "Target mob", Values = {}, AllowNull = true, Placeholder = "Select a mob...",
         Tooltip = "One entry per mob name. Targets stay listed after death or despawn.",
     })
+    local fists = Tabs.EntityFarm:AddLeftSection("Kill Aura", "crosshair")
+    entityFarmOptions.FistsAura = fists:AddToggle("EntityFarmFistsAura", {
+        Text = "Fists kill aura", Default = false, Save = false,
+        Tooltip = "Equips Melee and attacks nearby mobs. Uses the selected mob type, or all enemies when no mob is selected. Overrides Auto Equip while enabled.",
+    })
+    entityFarmOptions.AuraRange = fists:AddSlider("EntityFarmAuraRange", {
+        Text = "Attack range", Min = 1, Max = 5, Default = 5, Increment = .5, Suffix = " studs",
+    })
+    entityFarmOptions.AuraStatus = fists:AddReadout("EntityFarmAuraStatus", {
+        Text = "Status", Default = "Disabled", Save = false,
+    })
     local equip = Tabs.EntityFarm:AddRightSection("Auto Equip", "target")
     entityFarmOptions.Weapon = equip:AddDropdown("EntityFarmWeapon", {
         Text = "Weapon", Values = {}, AllowNull = true, Placeholder = "Select a weapon...",
@@ -2139,8 +2150,9 @@ local function createEntityAutoEquip(options, environment)
         return player:FindFirstChildOfClass("Backpack")
     end
     function controller:Equip()
-        if self.dead or not options.AutoEquip.Value then return end
-        local selected = options.Weapon.Value
+        local fists = options.FistsAura and options.FistsAura.Value
+        if self.dead or (not options.AutoEquip.Value and not fists) then return end
+        local selected = fists and "Melee" or options.Weapon.Value
         if type(selected) ~= "string" or selected == "" then return end
         local character = player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -2232,7 +2244,7 @@ local function createEntityAutoEquip(options, environment)
         if self.dead then return end
         if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
         self.lastAttempt = -math.huge
-        if options.AutoEquip.Value then
+        if options.AutoEquip.Value or (options.FistsAura and options.FistsAura.Value) then
             local elapsed = 0
             self.heartbeat = run.Heartbeat:Connect(function(dt)
                 elapsed += dt
@@ -2272,6 +2284,192 @@ local function createEntityAutoEquip(options, environment)
     controller:Refresh()
     controller:Sync()
     return controller
+end
+
+local function createEntityFistsAura(options, roster, autoEquip, environment)
+    environment = environment or {}
+    local player = environment.Player or game:GetService("Players").LocalPlayer
+    local players = game:GetService("Players")
+    local run = environment.RunService or game:GetService("RunService")
+    local input = environment.Input or game:GetService("UserInputService")
+    local replicated = game:GetService("ReplicatedStorage")
+    local http = game:GetService("HttpService")
+    local aura = { dead = false, generation = 0, combo = 0, nextAttack = 0 }
+    local function status(value)
+        if not aura.dead and options.AuraStatus and options.AuraStatus.Value ~= value then
+            options.AuraStatus:SetValue(value)
+        end
+    end
+    function aura:Active(token, character)
+        return not self.dead and options.FistsAura.Value and self.generation == token
+            and player.Character == character
+    end
+    function aura:Targets(character, root, reach)
+        local found, seen = {}, {}
+        local selected = options.Mob.Value
+        for _, actor in ipairs(roster:GetPlayers()) do
+            local model = actor.Character
+            if model and model ~= character and not seen[model] and not players:GetPlayerFromCharacter(model) then
+                seen[model] = true
+                local humanoid = model:FindFirstChildOfClass("Humanoid")
+                local part = roster.GetRoot(model)
+                local info = model:FindFirstChild("Info")
+                local hostile = info and info:FindFirstChild("Hostile")
+                local respawn = info and info:FindFirstChild("RespawnTime")
+                local boss = model:FindFirstChild("Boss")
+                local known = environment.Catalog and environment.Catalog.names[model.Name:lower()]
+                local fightable = (hostile and hostile:IsA("BoolValue") and hostile.Value)
+                    or (respawn and respawn:IsA("NumberValue") and respawn.Value >= 0)
+                    or (boss and boss:IsA("BoolValue") and boss.Value) or known
+                if fightable and humanoid and humanoid.Health > 0 and humanoid.MaxHealth < math.huge
+                    and part and part:IsA("BasePart") and part.Parent and not model:FindFirstChildOfClass("ForceField")
+                    and (not selected or selected == "" or model.Name:lower() == selected:lower()) then
+                    local distance = (part.Position - root.Position).Magnitude
+                    if distance <= reach then
+                        local visible
+                        if environment.Visible then visible = environment.Visible(character, model, root, part)
+                        else
+                            local params = RaycastParams.new()
+                            params.FilterType = Enum.RaycastFilterType.Exclude
+                            local ignore = { character, model }
+                            local npcs = workspace:FindFirstChild("NPCs")
+                            local effects = workspace:FindFirstChild("Effects")
+                            if npcs then table.insert(ignore, npcs) end
+                            if effects then table.insert(ignore, effects) end
+                            params.FilterDescendantsInstances = ignore
+                            visible = workspace:Raycast(root.Position, part.Position - root.Position, params) == nil
+                        end
+                        if visible then table.insert(found, { part = part, model = model, distance = distance }) end
+                    end
+                end
+            end
+        end
+        table.sort(found, function(a, b) return a.distance < b.distance end)
+        while #found > 8 do table.remove(found) end
+        return found
+    end
+    local function resolve(character)
+        if environment.Resolve then return environment.Resolve(character) end
+        local pack = player:FindFirstChildOfClass("Backpack")
+        local module = pack and pack:FindFirstChild("InputCallbacks")
+        local events = replicated:FindFirstChild("Events")
+        local remote = events and events:FindFirstChild("CombatRegister")
+        local animations = replicated:FindFirstChild("CombatAnimations")
+        animations = animations and animations:FindFirstChild("Melee")
+        if not module or not remote or not remote:IsA("RemoteFunction") or not animations then return nil end
+        local handler = require(module)
+        if not handler.Utils or type(handler.Utils.getHitBox) ~= "function" then return nil end
+        local globals = getfenv(handler.Utils.getHitBox)._G
+        if handler.PunchCooldown or (globals and (globals.canuse == false or globals.canM1 == false
+            or globals.blocking == true or globals.midM1 == true)) then return { blocked = true } end
+        if globals and globals.check and globals.check:inspect(character) == false then return { blocked = true } end
+        local size, offset, cooldown = handler.Utils.getHitBox()
+        local reach = typeof(size) == "Vector3" and math.max(size.X, size.Z) * .5 or 4
+        if typeof(offset) == "CFrame" then reach += offset.Position.Magnitude end
+        return {
+            remote = remote, animations = animations, reach = math.min(5, reach),
+            cooldown = math.max(.25, tonumber(cooldown) or .25),
+            hitDelay = math.clamp(tonumber(globals and globals.m1HitDelay) or 0, 0, 1),
+            speed = tonumber(handler.Utils.getAnimSpeed()) or 1.75,
+        }
+    end
+    local function send(context, payload, swingId)
+        if environment.Send then return environment.Send(context, payload, swingId) end
+        return context.remote:InvokeServer(payload, swingId)
+    end
+    function aura:Step()
+        if self.dead or not options.FistsAura.Value or self.busy or os.clock() < self.nextAttack then return end
+        if input:GetFocusedTextBox() or input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not humanoid or humanoid.Health <= 0 or not root then status("Waiting for character"); return end
+        local melee = character:FindFirstChild("Melee")
+        if not melee or not melee:IsA("Tool") then status("Waiting for Melee"); return end
+        local radius = math.clamp(tonumber(options.AuraRange.Value) or 5, 1, 5)
+        if #self:Targets(character, root, radius) == 0 then status("Waiting for nearby mobs"); return end
+        self.busy = true
+        local token = self.generation
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local context = resolve(character)
+                if not self:Active(token, character) then return end
+                if not context then status("Attack unavailable"); self.nextAttack = os.clock() + 1; return end
+                if context.blocked then status("Waiting for combat cooldown"); return end
+                local reach = math.min(radius, context.reach)
+                local targets = self:Targets(character, root, reach)
+                if #targets == 0 then status("Waiting for nearby mobs"); return end
+                if os.clock() - (self.lastSwing or 0) > 1 then self.combo = 0 end
+                self.combo = self.combo % 5 + 1
+                local combo = self.combo
+                local animationName = combo <= 3 and ("Punch" .. combo) or ("GroundPunch" .. combo)
+                local animation = context.animations:FindFirstChild(animationName)
+                if not animation then status("Attack unavailable"); return end
+                local swingId = http:GenerateGUID(true)
+                local direction = targets[1].part.Position - root.Position
+                local facing = direction.Magnitude > .01 and CFrame.lookAt(root.Position, targets[1].part.Position) or root.CFrame
+                self.lastSwing = os.clock()
+                self.nextAttack = self.lastSwing + context.cooldown + (combo == 5 and .15 or 0)
+                local animator = humanoid:FindFirstChildOfClass("Animator")
+                if animator and not environment.NoAnimation then
+                    local track = animator:LoadAnimation(animation)
+                    if self.track then self.track:Stop(.05); self.track:Destroy() end
+                    self.track = track
+                    track.Priority = Enum.AnimationPriority.Action
+                    track:Play(.05, 1.5, context.speed)
+                end
+                status("Attacking " .. targets[1].model.Name)
+                -- Same swing registration and batched target payload used by normal ground M1s.
+                send(context, { "swingsfx", "Melee", combo, "Ground", false, animation, context.speed, 1.5, facing }, swingId)
+                if not self:Active(token, character) then return end
+                local delay = context.cooldown * context.hitDelay
+                if delay > 0 then task.wait(delay) end
+                if not self:Active(token, character) or humanoid.Health <= 0 or melee.Parent ~= character then return end
+                targets = self:Targets(character, root, reach)
+                local parts = {}
+                for _, target in ipairs(targets) do table.insert(parts, target.part) end
+                if #parts > 0 then
+                    send(context, { "damage", parts, "Melee", { combo, "Ground", "Melee" }, true, root.CFrame }, swingId)
+                end
+            end)
+            self.busy = false
+            if not ok and self:Active(token, character) then
+                self.lastError = tostring(err)
+                self.nextAttack = os.clock() + 1
+                status("Attack unavailable")
+            end
+        end)
+    end
+    function aura:Sync()
+        if self.dead then return end
+        self.generation += 1
+        self.combo = 0
+        self.nextAttack = 0
+        if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
+        if self.track then self.track:Stop(.05); self.track:Destroy(); self.track = nil end
+        autoEquip:Sync()
+        if options.FistsAura.Value then
+            status("Waiting for nearby mobs")
+            local elapsed = 0
+            self.heartbeat = run.Heartbeat:Connect(function(dt)
+                elapsed += dt
+                if elapsed >= .1 then elapsed = 0; self:Step() end
+            end)
+            self:Step()
+        else status("Disabled") end
+    end
+    options.FistsAura:OnChanged(function() aura:Sync() end)
+    options.Mob:OnChanged(function() aura:Sync() end)
+    options.AuraRange:OnChanged(function() aura:Sync() end)
+    function aura:Destroy()
+        if self.dead then return end
+        self.dead = true
+        self.generation += 1
+        if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
+        if self.track then self.track:Stop(.05); self.track:Destroy(); self.track = nil end
+    end
+    aura:Sync()
+    return aura
 end
 
 local function createEntityFarmCatalog(dropdown, environment)
@@ -4301,6 +4499,8 @@ Window.EntityFarmCatalog=entityFarmCatalog
 Window.EntityFarmOptions=entityFarmOptions
 local entityAutoEquip=createEntityAutoEquip(entityFarmOptions)
 Window.EntityAutoEquip=entityAutoEquip
+local entityFistsAura=createEntityFistsAura(entityFarmOptions,entityRoster,entityAutoEquip,{Catalog=entityFarmCatalog})
+Window.EntityFistsAura=entityFistsAura
 local entityRenderer=createPlayerESP(entityOptions,{
     Name="AetherisEntityESP",Players=entityRoster,GetRoot=entityRoster.GetRoot,
     GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
@@ -4351,6 +4551,7 @@ Window.gui.Destroying:Once(function()
     espRenderer:Destroy()
     entityRenderer:Destroy()
     entityPreview:Destroy()
+    entityFistsAura:Destroy()
     entityAutoEquip:Destroy()
     entityFarmCatalog:Destroy()
     entityRoster:Destroy()
