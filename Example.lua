@@ -91,7 +91,7 @@ local Appearance = Tabs.Preferences:AddLeftSection("Appearance", "palette")
 local Theme = Appearance:AddDropdown("Preset", {
     Text = "Theme",
     Values = { "Aetheris", "Silver", "Graphite", "Iris", "Rose", "Glacier" },
-    Default = "Rose",
+    Default = "Glacier",
     Save = false,
 })
 
