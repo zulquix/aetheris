@@ -136,12 +136,37 @@ end
 local function icon(w,p,name,x,y,n,c)
     local id=w.Icons[name] or (name=="logo" and w.Logo)
     if type(name)=="string" and name:find("://",1,true) then id=name end
-    if not id and name~="crosshair" and not w.image and not w.asset then
+    local nativePlayer=name=="gpo-player" or name=="gpo-movement"
+    if not id and name~="crosshair" and not nativePlayer and not w.image and not w.asset then
         return new("ImageLabel",p,{BackgroundTransparency=1,Position=offset(x,y),Size=offset(n,n)})
     end
     local obj=new("ImageLabel",p,{BackgroundTransparency=1,Position=offset(x,y),Size=offset(n,n),
         ImageColor3=c or white,ScaleType=Enum.ScaleType.Fit})
     if id then obj.Image=id
+    elseif nativePlayer then
+        -- Simple native silhouettes stay legible at small navigation sizes.
+        local pieces={}
+        local function piece(x,y,width,height,corners)
+            local shape=frame(obj,x*n/24,y*n/24,width*n/24,height*n/24,obj.ImageColor3)
+            if corners then round(shape,corners*n/24) end
+            table.insert(pieces,shape)
+        end
+        if name=="gpo-player" then
+            -- Head and shoulders for player visuals.
+            piece(8,1,8,8,4)
+            piece(3,12,18,10,5)
+        else
+            -- Blocky avatar for player movement and utilities.
+            piece(9,1,6,6,1)
+            piece(7.5,9,9,7,1)
+            piece(3,9,3,9,1)
+            piece(18,9,3,9,1)
+            piece(7.5,17,3.5,6,.5)
+            piece(13,17,3.5,6,.5)
+        end
+        w:watch(obj:GetPropertyChangedSignal("ImageColor3"),function()
+            for _,shape in ipairs(pieces) do shape.BackgroundColor3=obj.ImageColor3 end
+        end)
     elseif name=="crosshair" then
         -- Keep the navigation row's normal ImageColor3 selection tween.
         local ring=frame(obj,2,2,U(1,-4,1,-4),0,nil,n)
