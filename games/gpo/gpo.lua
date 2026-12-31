@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/2080b4694b5e7b601e50b1924c6df2ccaf3ad241/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/65ee5b9bb76d01f1448e97ff94258c826d111cc8/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -58,10 +58,10 @@ local Tabs = {
 
 Tabs.KaitunFarm = Tabs.Main:AddTab("Kaitun Farm", "kraken")
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
-Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
+Tabs.Player = Tabs.Visuals:AddTab("Player", "gpo-player")
 Tabs.Entities = Tabs.Visuals:AddTab("Entities", "gpo-monster")
 Tabs.World = Tabs.Visuals:AddTab("World", "gpo-world")
-Tabs.MiscPlayer = Tabs.Misc:AddTab("Player", "user")
+Tabs.MiscPlayer = Tabs.Misc:AddTab("Player", "gpo-movement")
 Tabs.Visuals:SetFolded(true,true)
 Tabs.Misc:SetFolded(true,true)
 
