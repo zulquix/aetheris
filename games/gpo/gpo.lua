@@ -206,6 +206,10 @@ do
         Text = "Farm radius", Min = 100, Max = 5000, Default = 1000, Increment = 50, Suffix = " studs",
         Tooltip = "Searches around the position where you start the farm.",
     })
+    farmOptions.Speed = Farm:AddSlider("PeliFarmSpeed", {
+        Text = "Tween speed", Min = 16, Max = 120, Default = 40, Increment = 1, Suffix = " studs/s",
+        Tooltip = "Tween travel speed. Jumps and climbable sections still use the character movement controller.",
+    })
     farmOptions.ServerHop = Farm:AddToggle("PeliFarmServerHop", {
         Text = "Server hop when empty", Default = false,
         Tooltip = "Hops after no unopened chests remain in the farm radius.",
@@ -1485,13 +1489,18 @@ local function createPeliFarm(options, tracker)
             if ok and self:Active(token) and path.Status==Enum.PathStatus.Success then
                 valid=true
                 local lift=self:StandingHeight(humanoid,root)
-                for _,waypoint in ipairs(path:GetWaypoints()) do
+                for waypointIndex,waypoint in ipairs(path:GetWaypoints()) do
+                    if waypointIndex==1 then continue end
+                    local floor=workspace:Raycast(waypoint.Position+Vector3.new(0,math.max(8,lift+4),0),Vector3.new(0,-20,0),params)
                     local target=waypoint.Position+Vector3.new(0,lift+.15,0)
+                    if floor and floor.Normal.Y>=.55 then
+                        target=Vector3.new(target.X,floor.Position.Y+lift+.15,target.Z)
+                    end
                     table.insert(points,target)
                     actions[#points]=waypoint.Action==Enum.PathWaypointAction.Jump and "Jump"
                         or waypoint.Label=="Climb" and "Climb" or "Walk"
                 end
-                if (points[#points]-goals[i]).Magnitude>2 then
+                if (points[#points]-goals[i]).Magnitude>.25 then
                     table.insert(points,goals[i])
                     actions[#points]="Walk"
                 end
@@ -1596,7 +1605,7 @@ local function createPeliFarm(options, tracker)
                 for _,step in ipairs(climbPoints) do
                     table.insert(route,step.point)
                     actions[#route]={kind="PillarStep",normal=step.normal,required=required,spendStamina=step.spend,
-                        first=#route==startIndex,minimumWallY=floor.Position.Y+.6}
+                        first=#route==startIndex,start=foot,minimumWallY=floor.Position.Y+.6}
                 end
                 local edge=previous
                 local mantleSteps=math.max(1,math.ceil((roofPoint-edge).Magnitude/1.25))
@@ -1635,6 +1644,16 @@ local function createPeliFarm(options, tracker)
             until os.clock()>=deadline
             if not self:Stamina() or self:Stamina()<action.required then return false,"Not enough climbing stamina" end
         end
+        if action.first and action.start and self:Active(token) then
+            local distance=(root.Position-action.start).Magnitude
+            if distance<=3.5 and self:ClearSegment(root.Position,action.start,params) then
+                local floor=workspace:Raycast(action.start,Vector3.new(0,-self:StandingHeight(humanoid,root)-2,0),params)
+                if floor then
+                    root.CFrame=CFrame.new(action.start)*root.CFrame.Rotation
+                    root.AssemblyLinearVelocity=Vector3.zero
+                end
+            end
+        end
         if not self:Active(token) or (root.Position-goal).Magnitude>4 then
             return false,"Climbing position changed"
         end
@@ -1669,6 +1688,75 @@ local function createPeliFarm(options, tracker)
         end
         self.movementRoot,self.movementHumanoid=nil,nil
     end
+    function farm:PlanLedge(from, goal, params)
+        local _,root,humanoid=self:Character()
+        if not root then return end
+        local flat=Vector3.new(goal.X-from.X,0,goal.Z-from.Z)
+        if flat.Magnitude<.25 then return end
+        local direction=flat.Unit
+        local reach=math.min(5,flat.Magnitude)
+        local obstacle=workspace:Blockcast(CFrame.new(from),Vector3.new(3.2,4.2,3.2),direction*reach,params)
+        if not obstacle then return end
+        local standing=self:StandingHeight(humanoid,root)
+        local top=workspace:Raycast(obstacle.Position+direction*.7+Vector3.new(0,8,0),Vector3.new(0,-16,0),params)
+        if not top or top.Normal.Y<.55 then return end
+        local height=top.Position.Y+standing+.3
+        if height-from.Y>7 or top.Position.Y<from.Y-standing+.35 then return end
+        local beyond=from+direction*(obstacle.Distance+4.7)
+        local landingHit=workspace:Raycast(Vector3.new(beyond.X,height+2,beyond.Z),
+            Vector3.new(0,-standing-11,0),params)
+        if not landingHit or landingHit.Normal.Y<.55 then return end
+        local landing=Vector3.new(beyond.X,landingHit.Position.Y+standing+.2,beyond.Z)
+        if landing.Y<from.Y-5 or landing.Y>from.Y+7 then return end
+        local up=Vector3.new(from.X,height,from.Z)
+        local across=Vector3.new(landing.X,height,landing.Z)
+        if not self:ClearSegment(from,up,params) or not self:ClearSegment(up,across,params)
+            or not self:ClearSegment(across,landing,params) then return end
+        return {from,up,across,landing}
+    end
+    function farm:TryLedge(goal, params, token)
+        local character,root,humanoid=self:Character()
+        if not root or not self:Active(token) then return false end
+        local route=self:PlanLedge(root.Position,goal,params)
+        if not route then return false end
+        if self.tween then self.tween:Cancel();self.tween:Destroy();self.tween=nil end
+        humanoid:MoveTo(root.Position)
+        local paid=self:ConsumeStepStamina(root)
+        if not paid then return false end
+        self:SetStatus("Stepping over detected ledge")
+        for i=2,#route do
+            local start=root.Position
+            local count=math.max(1,math.ceil((route[i]-start).Magnitude/1.25))
+            for step=1,count do
+                if not self:Active(token) or me.Character~=character or humanoid.Health<=0 then return false end
+                local nextPoint=start:Lerp(route[i],step/count)
+                if not self:ClearSegment(root.Position,nextPoint,params) then return false end
+                root.CFrame=CFrame.new(nextPoint)*root.CFrame.Rotation
+                root.AssemblyLinearVelocity=Vector3.zero
+                if not self:Pause(.04,token) then return false end
+            end
+        end
+        self:SetStatus("Ledge cleared; replanning to chest")
+        return true
+    end
+    function farm:TryGroundContour(goal, params, token)
+        local character,root,humanoid=self:Character()
+        if not root or not self:Active(token) or math.abs(goal.Y-root.Position.Y)>4 then return false end
+        local hit=workspace:Blockcast(CFrame.new(root.Position),bodySize,goal-root.Position,params)
+        if not hit or hit.Normal.Y<.45 then return false end
+        if self.tween then self.tween:Cancel();self.tween:Destroy();self.tween=nil end
+        local start=root.Position
+        humanoid.AutoRotate=self.originalAutoRotate
+        humanoid:MoveTo(goal)
+        self:SetStatus("Following ground contour")
+        local deadline=os.clock()+2
+        while self:Active(token) and me.Character==character and humanoid.Health>0 and os.clock()<deadline do
+            if (root.Position-goal).Magnitude<=2 then break end
+            run.Heartbeat:Wait()
+        end
+        local support=workspace:Raycast(root.Position,Vector3.new(0,-self:StandingHeight(humanoid,root)-2,0),params)
+        return self:Active(token) and support~=nil and (root.Position-start).Magnitude>=.75
+    end
     function farm:Follow(points, params, token, chest, actions)
         local character,root,humanoid=self:Character()
         if not root then return false,"Character unavailable" end
@@ -1681,21 +1769,54 @@ local function createPeliFarm(options, tracker)
             if not self:Active(token) or not chest.Parent or me.Character~=character or humanoid.Health<=0 then
                 self:ReleaseMovement();return false,"Cancelled"
             end
+            if self:NearChest(chest,24) then self:ReleaseMovement();return true end
             local goal=points[i]
-            if type(actions[i])=="table" and actions[i].kind=="PillarStep" then
-                local ok,reason=self:PillarStep(goal,actions[i],params,token)
-                if not ok then self:ReleaseMovement();return false,reason end
-            elseif actions[i] then
+            local obstacleGoal=goal
+            if Vector3.new(goal.X-root.Position.X,0,goal.Z-root.Position.Z).Magnitude<1 then
+                for j=i+1,math.min(#points,i+4) do
+                    local candidate=points[j]
+                    if Vector3.new(candidate.X-root.Position.X,0,candidate.Z-root.Position.Z).Magnitude>=1 then
+                        obstacleGoal=candidate
+                        break
+                    end
+                end
+            end
+            local action=actions[i]
+            if action=="Walk" and self:GroundRoute(root.Position,goal,params) then action=nil end
+            if type(action)=="table" and action.kind=="PillarStep" then
+                local ok,reason=self:PillarStep(goal,action,params,token)
+                if not ok then
+                    local toward=root.Position-action.normal*6
+                    local cleared=self:TryLedge(toward,params,token)
+                    self:ReleaseMovement()
+                    return false,cleared and "Pillar base ledge cleared; replan same chest" or reason,cleared
+                end
+            elseif action then
                 humanoid.AutoRotate=self.originalAutoRotate
                 humanoid:MoveTo(goal)
-                if actions[i]=="Jump" then humanoid.Jump=true end
-                local deadline=os.clock()+5
+                if action=="Jump" then humanoid.Jump=true end
+                local nextAction=actions[i+1]
+                local tolerance=type(nextAction)=="table" and nextAction.first and 1.25 or 3
+                local deadline=os.clock()+6
+                local bestDistance,lastProgress=(root.Position-goal).Magnitude,os.clock()
+                local ledgeAttempts=0
                 while self:Active(token) and me.Character==character and humanoid.Health>0 and os.clock()<deadline do
+                    if self:NearChest(chest,24) then self:ReleaseMovement();return true end
                     local supported=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
-                    if (root.Position-goal).Magnitude<=3 and (supported or humanoid:GetState()==Enum.HumanoidStateType.Climbing) then break end
+                    local distance=(root.Position-goal).Magnitude
+                    if distance<=tolerance and (supported or humanoid:GetState()==Enum.HumanoidStateType.Climbing) then break end
+                    if distance<bestDistance-.35 then bestDistance=distance;lastProgress=os.clock() end
+                    if os.clock()-lastProgress>.7 and ledgeAttempts<2 then
+                        ledgeAttempts+=1;lastProgress=os.clock()
+                        if self:TryLedge(obstacleGoal,params,token) then
+                            self:ReleaseMovement();return false,"Ledge cleared; replan same chest",true
+                        end
+                        humanoid.Jump=true
+                        humanoid:MoveTo(goal)
+                    end
                     run.Heartbeat:Wait()
                 end
-                if not self:Active(token) or (root.Position-goal).Magnitude>3 then
+                if not self:Active(token) or (root.Position-goal).Magnitude>tolerance then
                     self:ReleaseMovement();return false,"Jump or climb route unavailable"
                 end
             else
@@ -1704,11 +1825,15 @@ local function createPeliFarm(options, tracker)
                     self:ReleaseMovement();return false,"Waiting for ground support"
                 end
                 local segment=self:GroundRoute(root.Position,goal,params)
-                if not segment then self:ReleaseMovement();return false,"Ground route changed" end
+                if not segment then
+                    local cleared=self:TryGroundContour(obstacleGoal,params,token) or self:TryLedge(obstacleGoal,params,token)
+                    self:ReleaseMovement()
+                    return false,cleared and "Ledge cleared; replan same chest" or "Ground route changed",cleared
+                end
                 goal=segment[#segment]
                 humanoid.AutoRotate=false
                 local from=root.Position
-                local duration=math.max(.1,(goal-from).Magnitude/math.max(4,math.min(16,humanoid.WalkSpeed)))
+                local duration=math.max(.03,(goal-from).Magnitude/math.max(1,options.Speed.Value))
                 local rotation=root.CFrame.Rotation
                 local tween=TweenService:Create(root,TweenInfo.new(duration,Enum.EasingStyle.Linear),{
                     CFrame=CFrame.new(goal)*rotation,
@@ -1719,8 +1844,14 @@ local function createPeliFarm(options, tracker)
                     if me.Character~=character or humanoid.Health<=0 or not chest.Parent then
                         self:ReleaseMovement();return false,"Character or chest changed"
                     end
+                    if self:NearChest(chest,24) then self:ReleaseMovement();return true end
                     local ground=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
-                    if not ground or not self:ClearSegment(root.Position,goal,params) or os.clock()-began>duration+2 then
+                    if ground and not self:ClearSegment(root.Position,goal,params) then
+                        local cleared=self:TryGroundContour(obstacleGoal,params,token) or self:TryLedge(obstacleGoal,params,token)
+                        self:ReleaseMovement()
+                        return false,cleared and "Ledge cleared; replan same chest" or "Ledge route blocked",cleared
+                    end
+                    if not ground or os.clock()-began>duration+2 then
                         self:ReleaseMovement();return false,"Ground support or route changed"
                     end
                     run.Heartbeat:Wait()
@@ -1732,6 +1863,33 @@ local function createPeliFarm(options, tracker)
             end
         end
         self:ReleaseMovement()
+        return true
+    end
+    function farm:NearChest(chest, radius)
+        local base=self:ChestBase(chest)
+        local _,root=self:Character()
+        if not base or not root then return false end
+        return (root.Position-base.Position).Magnitude <= (radius or 32)
+            and math.abs(root.Position.Y-base.Position.Y) <= 14
+    end
+    function farm:LandOnChest(chest, token)
+        if not self:Active(token) then return false,"Cancelled" end
+        if not self:NearChest(chest,32) then return false,"Chest is still too far away" end
+        local base=self:ChestBase(chest)
+        local top=chest:FindFirstChild("TopBase")
+        local _,root,humanoid=self:Character()
+        if not base or not top or not top:IsA("BasePart") or not root then return false,"Chest unavailable" end
+        self:ReleaseMovement()
+        if not self:Active(token) then return false,"Cancelled" end
+        local surface=top.CFrame:PointToWorldSpace(Vector3.new(0,top.Size.Y*.5,0))
+        local position=surface+Vector3.new(0,self:StandingHeight(humanoid,root)+.2,0)
+        self:SetStatus("Landing on Peli chest")
+        root.CFrame=CFrame.new(position)*root.CFrame.Rotation
+        root.AssemblyLinearVelocity=Vector3.zero
+        if not self:Pause(.3,token) then return false,"Cancelled" end
+        local _,currentRoot=self:Character()
+        if currentRoot~=root or not self:ChestBase(chest) then return false,"Character or chest changed" end
+        if (root.Position-position).Magnitude>4 then return false,"Chest landing was interrupted" end
         return true
     end
     function farm:FindPrompt(chest)
@@ -1762,7 +1920,12 @@ local function createPeliFarm(options, tracker)
         return value and tonumber((value:gsub(",","")))
     end
     function farm:OpenChest(chest, token)
-        local deadline=os.clock()+5
+        if not self:IsOpened(chest) then
+            local landed,reason=self:LandOnChest(chest,token)
+            if not landed then return false,reason end
+        end
+        self:SetStatus("Opening Peli chest")
+        local deadline=os.clock()+6
         local prompt
         repeat
             if not self:Active(token) then return false,"Cancelled" end
@@ -1780,7 +1943,7 @@ local function createPeliFarm(options, tracker)
             return false,"Outside prompt range"
         end
         local money=self:Peli()
-        for attempt=1,2 do
+        for attempt=1,3 do
             if not self:Active(token) or not prompt.Parent then break end
             local ok=pcall(function()
                 self.heldPrompt=prompt
@@ -1815,7 +1978,7 @@ local function createPeliFarm(options, tracker)
         if type(queue)~="function" or type(readfile)~="function" or type(writefile)~="function"
             or type(isfolder)~="function" or type(makefolder)~="function" then return false end
         local id=HttpService:GenerateGUID(false)
-        local payload={id=id,expires=os.time()+300,job=game.JobId,radius=options.Range.Value,
+        local payload={id=id,expires=os.time()+300,job=game.JobId,radius=options.Range.Value,speed=options.Speed.Value,
             serverHop=options.ServerHop.Value,visited=self.visited}
         self.ticketId=id
         local ok=pcall(function()
@@ -1958,24 +2121,50 @@ local function createPeliFarm(options, tracker)
             self.target=chest
             self:SetStatus("Planning route to chest")
             local success,reason=false,"No clear route"
-            for attempt=1,2 do
+            local reachedChest=false
+            local attempt,routeRecoveries=0,0
+            while attempt<3 do
+                attempt+=1
                 if not self:Active(token) then break end
                 if not self:ChestBase(chest) or self:IsOpened(chest) then success=true;break end
+                if reachedChest then
+                    success,reason=self:OpenChest(chest,token)
+                    if success then break end
+                    if not self:Pause(.35,token) then break end
+                    continue
+                end
                 local route,params,actions=self:PlanRoute(chest,token)
                 if route and self:Active(token) then
                     self.lastRoute=route
                     self:SetStatus(("Ground route to chest (%d studs)"):format(math.floor(candidates[1].distance+.5)))
-                    local moved,message=self:Follow(route,params,token,chest,actions)
+                    local moved,message,recovered=self:Follow(route,params,token,chest,actions)
                     reason=message or reason
-                    if moved and self:Active(token) then
-                        self:SetStatus("Opening Peli chest")
+                    if recovered and routeRecoveries<12 then
+                        routeRecoveries+=1
+                        attempt-=1
+                    end
+                    if self:Active(token) and (moved or self:NearChest(chest,32)) then
+                        reachedChest=self:NearChest(chest,32)
                         success,reason=self:OpenChest(chest,token)
                         if success then break end
                     end
+                elseif self:Active(token) and self:NearChest(chest,32) then
+                    reachedChest=true
+                    success,reason=self:OpenChest(chest,token)
+                    if success then break end
+                end
+                if reachedChest and not success and self:Active(token) then
+                    if not self:Pause(.35,token) then break end
                 end
             end
             self:ReleaseMovement()
             if not self:Active(token) then break end
+            if reachedChest and not success then
+                self:SetStatus("Chest opening not confirmed; paused")
+                Window:Notify("Peli Farm","Could not confirm this chest opened. Farm paused instead of switching chests.")
+                options.Enabled:SetValue(false)
+                break
+            end
             if success then
                 self.opened[chest]=true
                 self.failures[chest]=nil
@@ -2181,6 +2370,7 @@ if type(resume) == "table" and resume.expires and resume.expires >= os.time() th
     getgenv().AetherisGPOPeliResume = nil
     peliFarm.visited = type(resume.visited) == "table" and resume.visited or {}
     farmOptions.Range:SetValue(tonumber(resume.radius) or 1000)
+    farmOptions.Speed:SetValue(tonumber(resume.speed) or 40)
     farmOptions.ServerHop:SetValue(resume.serverHop==true)
     task.defer(function() if not Window.dead then farmOptions.Enabled:SetValue(true) end end)
 end
