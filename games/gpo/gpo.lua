@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/43b31c19e03053d933eb804f144c7a5f82bf5dc0/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/58e478ab004e7110e690de1f6cf5daa1a46ad11f/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -372,6 +372,27 @@ do
     })
     utilityOptions.BoatSpeedValue=Boat:AddSlider("BoatSpeedValue",{
         Text="Max Speed",Min=50,Max=150,Default=100,Increment=1,Suffix=" m/s",
+    })
+    utilityOptions.BoatInstantBrake=Boat:AddToggle("BoatInstantBrake",{
+        Text="Instant Brake",Default=false,
+        Tooltip="Stops your boat as soon as you release the throttle.",
+    })
+    utilityOptions.BoatGradual=Boat:AddToggle("BoatGradualAcceleration",{
+        Text="Gradual Acceleration",Default=false,
+        Tooltip="Builds up to Max Speed at the selected acceleration rate.",
+    })
+    utilityOptions.BoatAcceleration=Boat:AddSlider("BoatAccelerationRate",{
+        Text="Acceleration",Min=5,Max=100,Default=25,Increment=1,Suffix=" m/s/s",Visible=false,
+    })
+    utilityOptions.BoatReverse=Boat:AddToggle("BoatCustomReverse",{
+        Text="Custom Reverse Limit",Default=false,
+        Tooltip="Sets a reverse speed ceiling, up to half your forward Max Speed.",
+    })
+    utilityOptions.BoatReverseValue=Boat:AddSlider("BoatReverseLimit",{
+        Text="Reverse Limit",Min=10,Max=75,Default=25,Increment=1,Suffix=" m/s",Visible=false,
+    })
+    utilityOptions.BoatCurrentSpeed=Boat:AddReadout("BoatCurrentSpeed",{
+        Text="Current speed",Default="-",Save=false,Split=.4,
     })
     utilityOptions.BoatStatus=Boat:AddReadout("BoatSpeedStatus",{
         Text="Status",Default="Stopped",Save=false,Split=.25,
@@ -975,11 +996,25 @@ local function createPlayerUtilities(options)
     local function notify(text) if not controller.dead and not Window.dead then Window:Notify("Player",text) end end
     function controller:StopBoat()
         local state,original,character=self.boatState,self.boatOriginalMax,self.boatCharacter
+        overrides:Reset("BoatAcceleration");overrides:Reset("BoatBrake")
         overrides:Reset("BoatSpeed")
         if state and not state.done and state.Driver==character and finite(original) then
             state.Speed=math.clamp(tonumber(state.Speed) or 0,-original/2,original)
         end
         self.boatSeat,self.boatState,self.boatCharacter,self.boatOriginalMax=nil,nil,nil,nil
+        self.boatMotionSpeed=nil
+    end
+    function controller:BrakeBoat(state)
+        state.Speed=0;self.boatMotionSpeed=0
+        local part=state.MainPart
+        if part and part:IsA("BasePart") then
+            local mover=part:FindFirstChild("BodyVelocity")
+            if mover and mover:IsA("BodyVelocity") then
+                mover.Velocity=Vector3.new(0,mover.Velocity.Y,0)
+            end
+            local velocity=part.AssemblyLinearVelocity
+            part.AssemblyLinearVelocity=Vector3.new(0,velocity.Y,0)
+        end
     end
     function controller:FindBoatController(seat,character)
         local function matches(value)
@@ -1012,13 +1047,13 @@ local function createPlayerUtilities(options)
             if ok then for _,value in ipairs(values) do if matches(value) then return value end end end
         end
     end
-    function controller:UpdateBoat()
+    function controller:UpdateBoat(dt)
         if self.dead then return end
         if not options.BoatSpeed.Value then
-            self:StopBoat();options.BoatStatus:SetValue("Stopped");return
+            self:StopBoat();options.BoatStatus:SetValue("Stopped");options.BoatCurrentSpeed:SetValue("-");return
         end
         if options.Freecam.Value then
-            self:StopBoat();options.BoatStatus:SetValue("Paused in Freecam");return
+            self:StopBoat();options.BoatStatus:SetValue("Paused in Freecam");options.BoatCurrentSpeed:SetValue("-");return
         end
         local character=me.Character
         local humanoid=character and character:FindFirstChildOfClass("Humanoid")
@@ -1030,7 +1065,7 @@ local function createPlayerUtilities(options)
         if not seat or not seat:IsA("VehicleSeat") or seat.Occupant~=humanoid
             or not ships or not seat:IsDescendantOf(ships)
             or not owner or not owner:IsA("ObjectValue") or owner.Value~=me then
-            self:StopBoat();options.BoatStatus:SetValue("Enter your boat's driver seat");return
+            self:StopBoat();options.BoatStatus:SetValue("Enter your boat's driver seat");options.BoatCurrentSpeed:SetValue("-");return
         end
         if self.boatSeat~=seat then self:StopBoat();self.boatSeat=seat;self.nextBoatScan=0 end
         local state=self.boatState
@@ -1040,12 +1075,39 @@ local function createPlayerUtilities(options)
             state=self:FindBoatController(seat,character)
             if not state then options.BoatStatus:SetValue("Waiting for boat controller");return end
             self.boatState=state;self.boatCharacter=character;self.boatOriginalMax=state.MaxSpeed
+            self.boatMotionSpeed=tonumber(state.Speed) or 0
         end
         local target=math.clamp(tonumber(options.BoatSpeedValue.Value) or 100,50,150)
+        local reverse=options.BoatReverse.Value and math.min(target/2,options.BoatReverseValue.Value) or target/2
+        local throttle=seat.ThrottleFloat
+        local gradual=options.BoatGradual.Value
+        dt=math.clamp(dt or 0,0,.1)
         overrides:Set("BoatSpeed",seat,"MaxSpeed",target)
         overrides:Set("BoatSpeed",state,"MaxSpeed",target)
-        -- Keep the native controller in charge of steering, braking and water physics.
-        if seat.ThrottleFloat>0 then state.Speed=target end
+        -- Suppress native acceleration only while our ramp is active; idle braking stays native.
+        if gradual then
+            overrides:Set("BoatAcceleration",state,"Accel",0)
+            if throttle~=0 then overrides:Set("BoatBrake",state,"Brake",0)
+            else overrides:Reset("BoatBrake") end
+        else overrides:Reset("BoatAcceleration");overrides:Reset("BoatBrake") end
+        local current=finite(self.boatMotionSpeed) and self.boatMotionSpeed or tonumber(state.Speed) or 0
+        if options.BoatInstantBrake.Value and (throttle==0 or throttle*current<0) then
+            self:BrakeBoat(state);current=0
+        end
+        if throttle~=0 then
+            local desired=throttle>0 and target or -reverse
+            if gradual then
+                local rate=math.clamp(tonumber(options.BoatAcceleration.Value) or 25,5,100)
+                current+=math.clamp(desired-current,-rate*dt,rate*dt)
+                state.Speed=math.clamp(current,-reverse,target)
+            elseif throttle>0 then state.Speed=target
+            else state.Speed=math.max(-reverse,tonumber(state.Speed) or 0) end
+            self.boatMotionSpeed=state.Speed
+        else self.boatMotionSpeed=tonumber(state.Speed) or 0 end
+        local part=state.MainPart
+        local velocity=part and part.AssemblyLinearVelocity
+        local measured=velocity and Vector3.new(velocity.X,0,velocity.Z).Magnitude or math.abs(state.Speed)
+        options.BoatCurrentSpeed:SetValue(("%.1f m/s"):format(measured))
         options.BoatStatus:SetValue(("%s | %d m/s"):format(tostring(state.ShipType or "Active"),target))
     end
     function controller:Character()
@@ -1485,6 +1547,16 @@ local function createPlayerUtilities(options)
     end)
     options.BoatSpeed:OnChanged(function() controller:UpdateBoat() end)
     options.BoatSpeedValue:OnChanged(function() controller:UpdateBoat() end)
+    options.BoatInstantBrake:OnChanged(function() controller:UpdateBoat() end)
+    options.BoatGradual:OnChanged(function(value)
+        options.BoatAcceleration:SetVisible(value)
+        controller.boatMotionSpeed=nil;controller:UpdateBoat()
+    end)
+    options.BoatAcceleration:OnChanged(function() controller:UpdateBoat() end)
+    options.BoatReverse:OnChanged(function(value)
+        options.BoatReverseValue:SetVisible(value);controller:UpdateBoat()
+    end)
+    options.BoatReverseValue:OnChanged(function() controller:UpdateBoat() end)
     options.Speed:OnChanged(function() controller:UpdatePhysics(0) end)
     options.SpeedValue:OnChanged(function() controller:UpdatePhysics(0) end)
     options.AntiSit:OnChanged(function() controller:UpdatePhysics(0) end)
@@ -1514,7 +1586,7 @@ local function createPlayerUtilities(options)
         controller.afkSync=true;options.AntiAFK:SetValue(value);controller.afkSync=false
     end end)
     watch(run.PreSimulation,function(dt) controller:UpdatePhysics(dt) end)
-    watch(run.Heartbeat,function() controller:UpdateBoat() end)
+    watch(run.Heartbeat,function(dt) controller:UpdateBoat(dt) end)
     run:BindToRenderStep(renderKey,Enum.RenderPriority.Camera.Value+1,function(dt) controller:UpdateCamera(dt) end)
     function controller:Destroy()
         if self.dead then return end
