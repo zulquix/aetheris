@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/07fd651e15d8beebb4cf3e453a94b129849481e0/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/2c3d017efd6c2393ec2d6d07c8aab15cd1613e7f/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -3834,7 +3834,7 @@ local Appearance = Tabs.Preferences:AddLeftSection("Appearance", "palette")
 local Theme = Appearance:AddDropdown("Preset", {
     Text = "Theme",
     Values = { "Aetheris", "Silver", "Graphite", "Iris", "Rose", "Glacier" },
-    Default = "Rose",
+    Default = "Glacier",
     Save = false,
 })
 
