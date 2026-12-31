@@ -274,8 +274,13 @@ function Window:action(p,txt,style,ico,fn)
 end
 
 -- Transient UI lives above the scrolling content and uses viewport coordinates.
-function Window:close()
+function Window:stopDrag()
+    local current=self.drag
     self.drag=nil
+    if current and current[3] then current[3]() end
+end
+function Window:close()
+    self:stopDrag()
     if self.listening then
         local obj=self.listening
         self.listening=nil
@@ -635,18 +640,23 @@ function Control:SetKey(v) self.Binder:SetValue(v) end
 local function track(p,y,height)
     return frame(p,0,y,U(1,0,0,height),0,hex("1D1D1D"),3)
 end
-local function drag(w,obj,fn)
+local function drag(w,obj,fn,onState)
     local function move(pos)
         local delta=V(pos.X,pos.Y)-obj.AbsolutePosition
         fn(clamp(delta.X/math.max(1,obj.AbsoluteSize.X),0,1),clamp(delta.Y/math.max(1,obj.AbsoluteSize.Y),0,1))
     end
     obj.Active=true
     obj.InputBegan:Connect(function(i)
-        if press(i) then w.drag={i,move} move(i.Position) end
+        if press(i) then
+            w:stopDrag()
+            if onState then onState(true) end
+            w.drag={i,move,onState and function() onState(false) end}
+            move(i.Position)
+        end
     end)
 end
 function Section:AddSlider(id,o)
-    local c=control(self,id,o,"slider",40)
+    local c=control(self,id,o,"slider",46)
     local w=c.w
     local lo,hi=o.Min or 0,o.Max or 100
     assert(hi>=lo,"Slider maximum below minimum")
@@ -660,43 +670,82 @@ function Section:AddSlider(id,o)
     local measure=game:GetService("TextService")
     local minimum=measure:GetTextSize(valueText(lo),13,Enum.Font.BuilderSansMedium,V(10000,1000)).X
     local maximum=measure:GetTextSize(valueText(hi),13,Enum.Font.BuilderSansMedium,V(10000,1000)).X
-    local valueWidth=math.clamp(math.ceil(math.max(minimum,maximum))+18,56,144)
+    local valueWidth=math.clamp(math.ceil(math.max(minimum,maximum))+18,52,144)
     label(c.node,o.Text or id,0,0,U(1,-valueWidth-12,0,20),0,14)
-    local b,bg=inputField(c.node,"",0,0,valueWidth,18,w,5)
+    local b,bg,valueLine=inputField(c.node,"",0,0,valueWidth,21,w,5)
+    bg.Name="SliderValueField"
+    b.Name="SliderValue"
     right(bg,0,0)
     b.Size=U(1,-10,1,0)
     b.TextXAlignment=Enum.TextXAlignment.Center
     b.TextSize=13
+    b.FontFace=face("SemiBold")
     b.TextColor3=dim
-    local rail=frame(c.node,0,19,U(1,0,0,21))
-    local bar=track(rail,8,6)
-    bar.BackgroundColor3=field
-    local filled=track(bar,0,6)
+    local rail=frame(c.node,0,21,U(1,0,0,25))
+    rail.Name="SliderRail"
+    local bar=frame(rail,6,11,U(1,-12,0,4),0,hex("252525"),2)
+    bar.Name="SliderTrack"
+    local filled=track(bar,0,4)
+    filled.Name="SliderFill"
     filled.BackgroundColor3=white
     w:fill(filled)
-    glow(w,filled,3,.80)
-    local knob=frame(filled,0,0,12,12,ink,7)
+    local thumb=frame(bar,0,0,0,0)
+    thumb.Name="SliderHandle"
+    local knob=frame(thumb,0,0,10,10,ink,5)
+    knob.Name="SliderThumb"
     knob.AnchorPoint=V(.5,.5)
-    stroke(knob,black,.88)
-    local function expand(on)
-        w:animate(knob,{Size=on and offset(15,15) or offset(12,12)},.13)
-        w:animate(b,{TextColor3=on and ink or dim},.13)
+    local knobLine=stroke(knob,black,.45)
+    local halo=frame(knob,0,0,22,22,w.Accent,11)
+    halo.Name="SliderHalo"
+    halo.AnchorPoint=V(.5,.5);halo.Position=U(.5,0,.5,0)
+    halo.BackgroundTransparency=1;halo.ZIndex=0
+    local center=frame(knob,0,0,3,3,w.Accent,2)
+    center.AnchorPoint=V(.5,.5);center.Position=U(.5,0,.5,0)
+    local area=frame(rail,6,0,U(1,-12,1,0))
+    area.Name="SliderHit"
+    area.ZIndex=3
+    local hovered,editing=false,false
+    local function feedback()
+        local active=c.dragging or editing
+        local hot=hovered or active
+        w:animate(knob,{Size=active and offset(12,12) or hot and offset(11,11) or offset(10,10)},.13)
+        w:animate(halo,{BackgroundTransparency=active and .87 or hot and .94 or 1},.13)
+        w:animate(b,{TextColor3=hot and ink or dim},.13)
+        w:animate(bg,{BackgroundColor3=hot and hex("1B1B1B") or field},.13)
+        w:animate(valueLine,{Color=active and w.Accent or hot and hex("505050") or edge,
+            Transparency=active and .34 or hot and .35 or .73},.13)
+        w:animate(knobLine,{Color=active and w.Accent or black,Transparency=active and .15 or .45},.13)
     end
-    rail.MouseEnter:Connect(function() expand(true) end)
-    rail.MouseLeave:Connect(function() expand(false) end)
+    c.node.MouseEnter:Connect(function() hovered=true;feedback() end)
+    c.node.MouseLeave:Connect(function() hovered=false;feedback() end)
+    w:paint(halo,function(win)
+        halo.BackgroundColor3=win.Accent;center.BackgroundColor3=win.Accent
+        feedback()
+    end)
     function c:normalize(v)
         v=clamp(v,lo,hi)
         return v==hi and hi or clamp(lo+math.round((v-lo)/step)*step,lo,hi)
     end
     function c:render()
         local t=hi==lo and 0 or (self.Value-lo)/(hi-lo)
-        w:animate(filled,{Size=U(t,0,1,0),BackgroundTransparency=t>0 and 0 or 1},.095)
-        knob.Position=U(1,0,.5,0)
-        b.Text=valueText(self.Value)
+        local fillProps={Size=U(t,0,1,0),BackgroundTransparency=t>0 and 0 or 1}
+        local thumbProps={Position=U(t,0,.5,0)}
+        if self.dragging then
+            for object,properties in pairs({[filled]=fillProps,[thumb]=thumbProps}) do
+                if w.motion[object] then w.motion[object]:Cancel();w.motion[object]=nil end
+                for key,value in pairs(properties) do object[key]=value end
+            end
+        else
+            w:animate(filled,fillProps,.12)
+            w:animate(thumb,thumbProps,.12)
+        end
+        if not b:IsFocused() then b.Text=valueText(self.Value) end
     end
-    drag(w,rail,function(t) c:SetValue(lo+(hi-lo)*t) end)
-    b.Focused:Connect(function() b.Text=tostring(c.Value) end)
-    b.FocusLost:Connect(function() c:SetValue(tonumber(b.Text) or c.Value) end)
+    drag(w,area,function(t) c:SetValue(lo+(hi-lo)*t) end,function(active)
+        c.dragging=active;feedback()
+    end)
+    b.Focused:Connect(function() editing=true;b.Text=tostring(c.Value);feedback() end)
+    b.FocusLost:Connect(function() editing=false;c:SetValue(tonumber(b.Text) or c.Value);feedback() end)
     return c:SetValue(o.Default or lo,nil,true)
 end
 function Section:AddInput(id,o)
@@ -2105,6 +2154,7 @@ end
 function Window:ShowKeybinds(v) self.showKeys=v self:layoutKeys() end
 function Window:Unload(alreadyDestroying)
     if self.dead then return end
+    self:stopDrag()
     self.dead=true
     if self.hopTimer then task.cancel(self.hopTimer) self.hopTimer=nil end
     if self.badgePulse then self.badgePulse:Cancel() self.badgePulse:Destroy() end
@@ -2317,14 +2367,14 @@ local function connectInput(w)
         end
     end)
     w:watch(Input.InputEnded,function(i)
-        if w.drag and (i==w.drag[1] or (press(i) and i.UserInputType==Enum.UserInputType.MouseButton1)) then w.drag=nil w:updateCursor() end
+        if w.drag and (i==w.drag[1] or (press(i) and i.UserInputType==Enum.UserInputType.MouseButton1)) then w:stopDrag() w:updateCursor() end
         local key=bindKey(i)
         if key then for _,c in w.binds do if c.Value==key and c.Mode=="Hold" then c:activate(false) end end end
     end)
     w:watch(Input.WindowFocusReleased,function()
         w.blurred=true
         w:releaseCursor()
-        w.drag=nil
+        w:stopDrag()
         for _,c in w.binds do if c.Mode=="Hold" then c:activate(false) end end
     end)
 end
@@ -2429,6 +2479,7 @@ function Library:CreateWindow(o)
     dragHandle.InputBegan:Connect(function(i)
         if not press(i) or w.dead then return end
         focus(w)
+        w:stopDrag()
         local start=V(i.Position.X,i.Position.Y)
         local initial=w.dragOffset or V(0,0)
         w.drag={i,function(position)
