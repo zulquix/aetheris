@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/33a4609c9db7c07c6ea769816f479dfe93bbf512/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/56ea60d6d9c7ea8f92292f91d2043e92cfea97b4/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -356,7 +356,7 @@ do
     utilityOptions.InfiniteJump=Movement:AddToggle("EnableInfiniteJump",{Text="Enable Infinite Jump",Default=false})
     utilityOptions.JumpHeight=Movement:AddSlider("JumpHeight",{Text="Jump Height",Min=5,Max=150,Default=15,Increment=1,Suffix=" studs"})
     utilityOptions.Spin=Movement:AddToggle("Spin",{Text="Spin",Default=false})
-    utilityOptions.SpinSpeed=Movement:AddSlider("SpinSpeed",{Text="Spin Speed",Min=0,Max=720,Default=180,Increment=5,Suffix="�/s"})
+    utilityOptions.SpinSpeed=Movement:AddSlider("SpinSpeed",{Text="Spin Speed",Min=0,Max=720,Default=180,Increment=5,Suffix="?/s"})
 
     local Coordinates=Tabs.MiscPlayer:AddLeftSection("Coordinates","navigation")
     Coordinates:AddButton({Id="CopyPosition",Text="Copy Position",Icon="save",Callback=function()
@@ -380,7 +380,7 @@ do
     utilityOptions.ShiftLock=Camera:AddToggle("ForceShiftLock",{Text="Force Shift Lock",Default=false,
         Tooltip="Locks the cursor and offsets the camera while the Aetheris menu is closed."})
     utilityOptions.FOV=Camera:AddToggle("CustomFOV",{Text="Custom FOV",Default=false})
-    utilityOptions.FOVValue=Camera:AddSlider("FieldOfView",{Text="Field Of View",Min=30,Max=120,Default=70,Increment=1,Suffix="�"})
+    utilityOptions.FOVValue=Camera:AddSlider("FieldOfView",{Text="Field Of View",Min=30,Max=120,Default=70,Increment=1,Suffix="?"})
     utilityOptions.MaxZoom=Camera:AddToggle("MaxZoomDistance",{Text="Max Zoom Distance",Default=false})
     utilityOptions.ZoomValue=Camera:AddSlider("ZoomDistance",{Text="Zoom Distance",Min=5,Max=5000,Default=500,Increment=5,Suffix=" studs"})
 
@@ -397,9 +397,6 @@ do
         Tooltip="Attempts to rejoin after a disconnect. Requires an active client and a working connection."})
     utilityOptions.AntiAFK=Utilities:AddToggle("MiscAntiAFK",{Text="Anti AFK",Default=Window.Options.AntiAFK.Value,Save=false})
     utilityOptions.AutoUse=Utilities:AddToggle("AutoUseTool",{Text="Auto Use Tool",Default=false})
-    Utilities:AddButton({Id="Suicide",Text="Suicide",Icon="trash",Save=false,
-        Callback=function() if playerUtilities then playerUtilities:KillCharacter() end end,
-    })
 
     local Ads=Tabs.MiscPlayer:AddRightSection("Ad rewards","play")
     local rewards=readAdRewards()
@@ -579,7 +576,7 @@ local function createAutoStats(options)
                 end
             end
         end
-        options.Progress:SetValue(configured>0 and ("%d/%d targets � %d points left"):format(completed,configured,remaining)
+        options.Progress:SetValue(configured>0 and ("%d/%d targets ? %d points left"):format(completed,configured,remaining)
             or "Set stat targets")
         -- Resolve the exact in-flight stat even if the selection or goal was edited.
         if self.pending then
@@ -1162,34 +1159,6 @@ local function createPlayerUtilities(options)
             self.originalFPS=nil
         end
     end
-    function controller:KillCharacter()
-        local character=me.Character
-        if not character then notify("Character unavailable.");return false end
-        if self.resetCharacter then notify("Already waiting for respawn.");return false end
-        local events=game:GetService("ReplicatedStorage"):FindFirstChild("Events")
-        local reset=events and events:FindFirstChild("KnockedOut")
-        if not reset or not reset:IsA("RemoteEvent") then notify("The game reset handler is unavailable.");return false end
-        self:PauseFarm()
-        for _,option in ipairs({options.Freecam,options.Fly,options.Speed,options.Spin,options.InfiniteJump,options.AutoUse}) do
-            if option.Value then option:SetValue(false) end
-        end
-        self:CancelTween();self:StopFly();self:StopFreecam()
-        self.resetCharacter=character
-        self.resetTask=task.delay(15,function()
-            self.resetTask=nil;self.resetCharacter=nil
-            if not self.dead then notify("The server has not respawned you. Reset may be blocked by your current game state.") end
-        end)
-        -- The game's resetBindable handler sends this exact self-reset request.
-        -- Local Health/BreakJoints only produces a local death or knocked state.
-        local ok,err=pcall(reset.FireServer,reset,"self")
-        if not ok then self:CancelReset();notify("Reset request failed: "..tostring(err));return false end
-        notify("Reset requested. Waiting for the server to respawn you.")
-        return true
-    end
-    function controller:CancelReset()
-        if self.resetTask then task.cancel(self.resetTask);self.resetTask=nil end
-        self.resetCharacter=nil
-    end
     function controller:ClearRejoinTicket()
         if not self.ticketId then return end
         local id=self.ticketId;self.ticketId=nil
@@ -1291,9 +1260,6 @@ local function createPlayerUtilities(options)
         end
     end)
     watch(me.CharacterAdded,function()
-        local requested=controller.resetCharacter~=nil
-        controller:CancelReset()
-        if requested then notify("Respawned.") end
         controller:StopFreecam()
         controller:CancelTween("Character changed");controller:StopFly();controller:RestoreSeats()
         overrides:Reset("Speed");overrides:Reset("Spin");overrides:Reset("ShiftLock")
@@ -1338,7 +1304,7 @@ local function createPlayerUtilities(options)
         run:UnbindFromRenderStep(renderKey)
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
         table.clear(self.connections)
-        self:CancelReset();self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
+        self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
         if self.activeTool then pcall(self.activeTool.Deactivate,self.activeTool);self.activeTool=nil end
         if self.rejoinTask then pcall(task.cancel,self.rejoinTask);self.rejoinTask=nil end
         if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog);self.rejoinWatchdog=nil end
@@ -1659,7 +1625,7 @@ local function createPlayerESP(options,environment)
         return viewport*.5+direction*scale,math.deg(math.atan2(direction.Y,direction.X))+90
     end
     local function healthLabel(value)
-        if value==math.huge then return "�" end
+        if value==math.huge then return "?" end
         if value~=value then return "-" end
         return string.format("%.0f",math.ceil(math.max(0,value)))
     end
@@ -2057,7 +2023,7 @@ local function createESPPreview(window,page,options,environment)
     local title=text(header,"Title",environment.Title or "ESP Preview",16)
     title.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
     title.TextXAlignment=Enum.TextXAlignment.Left;title.Position=U(56,12);title.Size=UDim2.new(1,-104,0,22)
-    local subtitle=text(header,"Subtitle",environment.Subtitle or "Your avatar  �  R6",10,Color3.fromRGB(130,130,130))
+    local subtitle=text(header,"Subtitle",environment.Subtitle or "Your avatar  ?  R6",10,Color3.fromRGB(130,130,130))
     subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.Position=U(57,34);subtitle.Size=UDim2.new(1,-100,0,14)
     local reset=make("TextButton",header,{Name="Reset",Text="",TextSize=25,
         FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json"),TextColor3=Color3.fromRGB(203,203,203),
@@ -2235,7 +2201,7 @@ local function createESPPreview(window,page,options,environment)
     status.Position=UDim2.fromScale(0,.46);status.Size=UDim2.new(1,0,0,34);status.ZIndex=9
     local footer=make("Frame",panel,{Name="Footer",BackgroundTransparency=1,
         Position=UDim2.new(0,14,1,-43),Size=UDim2.new(1,-28,0,30)})
-    local hint=text(footer,"Hint","Drag to rotate  �  Scroll to zoom",10,Color3.fromRGB(118,118,118))
+    local hint=text(footer,"Hint","Drag to rotate  ?  Scroll to zoom",10,Color3.fromRGB(118,118,118))
     hint.Position=U(0,0);hint.Size=UDim2.new(1,0,0,15)
     local stateLabel=text(footer,"State","",10,Color3.fromRGB(152,152,152))
     stateLabel.Position=U(0,16);stateLabel.Size=UDim2.new(1,0,0,14)
@@ -3710,7 +3676,7 @@ local entityRenderer=createPlayerESP(entityOptions,{
     GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
 })
 local entityPreview=createESPPreview(Window,Tabs.Entities,entityOptions,{
-    EntityPreview=true,PanelName="EntityESPPreview",Title="Entity ESP Preview",Subtitle="NPC  �  Live model",
+    EntityPreview=true,PanelName="EntityESPPreview",Title="Entity ESP Preview",Subtitle="NPC  ?  Live model",
     AvatarFactory=function() return entityRoster:CreatePreviewModel() end,
     GetWeaponName=function() return entityRoster:Weapon(entityRoster.previewSource) end,
     GetSourceHumanoid=function()
