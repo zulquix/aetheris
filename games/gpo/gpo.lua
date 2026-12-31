@@ -93,6 +93,15 @@ do
         Text = "Target mob", Values = {}, AllowNull = true, Placeholder = "Select a mob...",
         Tooltip = "One entry per mob name. Targets stay listed after death or despawn.",
     })
+    local equip = Tabs.EntityFarm:AddRightSection("Auto Equip", "target")
+    entityFarmOptions.Weapon = equip:AddDropdown("EntityFarmWeapon", {
+        Text = "Weapon", Values = {}, AllowNull = true, Placeholder = "Select a weapon...",
+        Tooltip = "Weapons available in your backpack or currently equipped.",
+    })
+    entityFarmOptions.AutoEquip = equip:AddToggle("EntityFarmAutoEquip", {
+        Text = "Auto equip", Default = false, Save = false,
+        Tooltip = "Keeps the selected weapon equipped, including after respawning.",
+    })
 end
 local espOptions = {}
 do
@@ -2115,6 +2124,156 @@ end
 -- No preview objects, poses or health values are applied to the real character.
 
 -- Keep target choices separate from the currently streamed/alive NPC roster.
+local function createEntityAutoEquip(options, environment)
+    environment = environment or {}
+    local player = environment.Player or game:GetService("Players").LocalPlayer
+    local run = environment.RunService or game:GetService("RunService")
+    local controller = { dead = false, connections = {}, containers = {}, names = {}, lastAttempt = -math.huge }
+    local function weapon(tool)
+        if not tool:IsA("Tool") then return false end
+        local category = tool:GetAttribute("Category")
+        return (type(category) == "string" and (category:lower() == "weapons" or category:lower() == "weapon"))
+            or tool:GetAttribute("MeleeTool") == true
+    end
+    local function backpack()
+        return player:FindFirstChildOfClass("Backpack")
+    end
+    function controller:Equip()
+        if self.dead or not options.AutoEquip.Value then return end
+        local selected = options.Weapon.Value
+        if type(selected) ~= "string" or selected == "" then return end
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health <= 0 then return end
+        for _, tool in ipairs(character:GetChildren()) do
+            if tool.Name == selected and weapon(tool) then return end
+        end
+        local pack = backpack()
+        if not pack then return end
+        for _, tool in ipairs(pack:GetChildren()) do
+            if tool.Name == selected and weapon(tool) then
+                local now = os.clock()
+                if now - self.lastAttempt < .35 then return end
+                self.lastAttempt = now
+                pcall(function()
+                    if environment.EquipTool then environment.EquipTool(humanoid, tool)
+                    else humanoid:EquipTool(tool) end
+                end)
+                return
+            end
+        end
+    end
+    function controller:Refresh()
+        if self.dead then return end
+        local changed = false
+        local function scan(root)
+            if not root then return end
+            for _, tool in ipairs(root:GetChildren()) do
+                if weapon(tool) and not self.names[tool.Name] then
+                    self.names[tool.Name] = true
+                    changed = true
+                end
+            end
+        end
+        scan(backpack())
+        scan(player.Character)
+        if changed then
+            local values = {}
+            for name in pairs(self.names) do table.insert(values, name) end
+            table.sort(values, function(a, b) return a:lower() < b:lower() end)
+            -- Keep the chosen name while its Tool moves between containers or respawns.
+            options.Weapon:SetItems(values, options.Weapon.Value, true)
+        end
+        self:Equip()
+    end
+    function controller:Queue()
+        if self.dead or self.queued then return end
+        self.queued = true
+        task.defer(function()
+            self.queued = false
+            if not self.dead then self:Refresh() end
+        end)
+    end
+    local function unbind(root)
+        local state = controller.containers[root]
+        if not state then return end
+        controller.containers[root] = nil
+        for _, connection in ipairs(state.connections) do connection:Disconnect() end
+        for _, connections in pairs(state.tools) do
+            for _, connection in ipairs(connections) do connection:Disconnect() end
+        end
+    end
+    local function bind(root)
+        if not root or controller.dead or controller.containers[root] then return end
+        local state = { connections = {}, tools = {} }
+        controller.containers[root] = state
+        local function added(tool)
+            if tool:IsA("Tool") and not state.tools[tool] then
+                state.tools[tool] = {
+                    tool:GetPropertyChangedSignal("Name"):Connect(function() controller:Queue() end),
+                    tool:GetAttributeChangedSignal("Category"):Connect(function() controller:Queue() end),
+                    tool:GetAttributeChangedSignal("MeleeTool"):Connect(function() controller:Queue() end),
+                }
+            end
+            controller:Queue()
+        end
+        table.insert(state.connections, root.ChildAdded:Connect(added))
+        table.insert(state.connections, root.ChildRemoved:Connect(function(tool)
+            local connections = state.tools[tool]
+            if connections then
+                for _, connection in ipairs(connections) do connection:Disconnect() end
+                state.tools[tool] = nil
+            end
+            controller:Queue()
+        end))
+        for _, tool in ipairs(root:GetChildren()) do added(tool) end
+    end
+    function controller:Sync()
+        if self.dead then return end
+        if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
+        self.lastAttempt = -math.huge
+        if options.AutoEquip.Value then
+            local elapsed = 0
+            self.heartbeat = run.Heartbeat:Connect(function(dt)
+                elapsed += dt
+                if elapsed >= .35 then elapsed = 0; self:Equip() end
+            end)
+            self:Equip()
+        end
+    end
+    table.insert(controller.connections, player.ChildAdded:Connect(function(root)
+        if root:IsA("Backpack") then bind(root); controller:Queue() end
+    end))
+    table.insert(controller.connections, player.ChildRemoved:Connect(function(root)
+        if controller.containers[root] then unbind(root); controller:Queue() end
+    end))
+    table.insert(controller.connections, player.CharacterAdded:Connect(function(character)
+        controller.lastAttempt = -math.huge
+        bind(character)
+        controller:Queue()
+    end))
+    table.insert(controller.connections, player.CharacterRemoving:Connect(function(character)
+        unbind(character)
+    end))
+    options.AutoEquip:OnChanged(function() controller:Sync() end)
+    options.Weapon:OnChanged(function() controller.lastAttempt = -math.huge; controller:Queue() end)
+    function controller:Destroy()
+        if self.dead then return end
+        self.dead = true
+        if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
+        for _, connection in ipairs(self.connections) do connection:Disconnect() end
+        table.clear(self.connections)
+        local roots = {}
+        for root in pairs(self.containers) do table.insert(roots, root) end
+        for _, root in ipairs(roots) do unbind(root) end
+    end
+    bind(backpack())
+    bind(player.Character)
+    controller:Refresh()
+    controller:Sync()
+    return controller
+end
+
 local function createEntityFarmCatalog(dropdown, environment)
     environment = environment or {}
     local Players = game:GetService("Players")
@@ -4140,6 +4299,8 @@ local entityRoster=createEntityRoster()
 local entityFarmCatalog=createEntityFarmCatalog(entityFarmOptions.Mob)
 Window.EntityFarmCatalog=entityFarmCatalog
 Window.EntityFarmOptions=entityFarmOptions
+local entityAutoEquip=createEntityAutoEquip(entityFarmOptions)
+Window.EntityAutoEquip=entityAutoEquip
 local entityRenderer=createPlayerESP(entityOptions,{
     Name="AetherisEntityESP",Players=entityRoster,GetRoot=entityRoster.GetRoot,
     GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
@@ -4190,6 +4351,7 @@ Window.gui.Destroying:Once(function()
     espRenderer:Destroy()
     entityRenderer:Destroy()
     entityPreview:Destroy()
+    entityAutoEquip:Destroy()
     entityFarmCatalog:Destroy()
     entityRoster:Destroy()
     peliFarm:Destroy()
