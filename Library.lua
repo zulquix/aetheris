@@ -5,7 +5,7 @@ local Tweens = game:GetService("TweenService")
 local Http = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
-local Library = {Windows = {}, Themes = {Graphite = "ADADAD", Silver = "D4D4D4", Aetheris = "FFFFFF", Iris = "8076FF", Rose = "E00050", Glacier = "43BCE6"}}
+local Library = {Windows = {}, Themes = {Graphite = "ADADAD", Silver = "D4D4D4", Aetheris = "FFFFFF", Iris = "8076FF", Rose = "F46C98", Glacier = "43BCE6"}}
 local Window, Page, Section, Control = {}, {}, {}, {}
 for _, t in {Window, Page, Section, Control} do t.__index = t end
 
