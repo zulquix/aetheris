@@ -51,6 +51,7 @@ local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
     Main = Window:AddTabGroup("Main", "layout-grid", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
+    Misc = Window:AddTabGroup("Misc", "wrench", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
@@ -58,6 +59,7 @@ local Tabs = {
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.World = Tabs.Visuals:AddTab("World", "compass")
+Tabs.MiscPlayer = Tabs.Misc:AddTab("Player", "person-standing")
 do
     local icon = Tabs.World.icon
     icon.ImageTransparency = 1
@@ -97,6 +99,7 @@ do
     paint()
 end
 Tabs.Visuals:SetFolded(true,true)
+Tabs.Misc:SetFolded(true,true)
 
 do
     local home = Tabs.Home:BuildHome()
@@ -221,10 +224,438 @@ do
     farmOptions.Collected = Session:AddReadout("PeliFarmCollected", { Text = "Chests opened", Default = "0", Save = false })
 end
 
+
+local statDefinitions = {
+    { key="Strength", label="Strength" },
+    { key="Stamina", label="Stamina" },
+    { key="Defense", label="Defense" },
+    { key="DevilFruitMastery", label="Devil Fruit Mastery" },
+    { key="FightingStyleMastery", label="Fighting Style Mastery" },
+    { key="GunMastery", label="Gun Mastery" },
+    { key="SwordMastery", label="Sword Mastery" },
+}
+local miscOptions, statOptions, worldOptions = {}, {Rows={}}, {}
+do
+    local Player = Tabs.MiscPlayer:AddLeftSection("Player", "person-standing")
+    for _,entry in ipairs({
+        {"WalkOnWater","Walk On Water"}, {"NoDashStamina","No Dash Stamina"},
+        {"NoStun","No Stun"}, {"NoDashCooldown","No Dash Cooldown"},
+        {"NoAnimations","No Animations"}, {"NoVoid","No Void"},
+    }) do
+        miscOptions[entry[1]]=Player:AddToggle(entry[1], {Text=entry[2],Default=false})
+    end
+    local Stats = Tabs.MiscPlayer:AddRightSection("Player stats", "chart-no-axes-column")
+    statOptions.Level=Stats:AddReadout("StatLevel",{Text="Level",Default="—",Save=false})
+    statOptions.Points=Stats:AddReadout("StatSkillPoints",{Text="Available points",Default="—",Save=false})
+    Stats:AddDivider()
+    for _,entry in ipairs(statDefinitions) do
+        statOptions.Rows[entry.key]=Stats:AddReadout("StatValue"..entry.key,{
+            Text=entry.label,Default="—",Split=.69,Save=false,
+        })
+    end
+    local Auto = Tabs.MiscPlayer:AddLeftSection("Auto stats", "circle-plus")
+    local names={}
+    for _,entry in ipairs(statDefinitions) do table.insert(names,entry.label) end
+    statOptions.Selected=Auto:AddDropdown("AutoStatSelected",{
+        Text="Stat to upgrade",Values=names,AllowNull=true,Placeholder="Select a stat",
+    })
+    statOptions.Enabled=Auto:AddToggle("AutoStats",{
+        Text="Auto upgrade",Default=false,
+        Tooltip="Spends available skill points on the selected stat, one point at a time.",
+    })
+    statOptions.Status=Auto:AddReadout("AutoStatsStatus",{Text="Status",Default="Stopped",Save=false,Split=.28})
+    local Effects=Tabs.World:AddLeftSection("World effects","sun")
+    for _,entry in ipairs({
+        {"Atmosphere","No Atmosphere","NoAtmosphere"}, {"Fog","No Fog","NoFog"},
+        {"Blur","No Blur","NoBlur"}, {"Particles","No Particles","NoParticles"},
+        {"Shadows","No Shadows","DisableShadows"}, {"Bright","Full Bright","FullBright"},
+    }) do
+        worldOptions[entry[1]]=Effects:AddToggle(entry[3],{Text=entry[2],Default=false})
+    end
+    worldOptions.Intensity=Effects:AddSlider("FullBrightIntensity",{
+        Text="Full Bright Intensity",Min=0,Max=10,Default=2,Increment=.1,
+    })
+end
+
 local players = game:GetService("Players")
 local me = players.LocalPlayer
 local input = game:GetService("UserInputService")
 local run = game:GetService("RunService")
+
+
+local function createOverrides()
+    local state={groups={}}
+    local function read(object,key)
+        if key:sub(1,1)=="@" then return object:GetAttribute(key:sub(2)) end
+        return object[key]
+    end
+    local function write(object,key,value)
+        if key:sub(1,1)=="@" then object:SetAttribute(key:sub(2),value) else object[key]=value end
+    end
+    function state:Set(group,object,key,value)
+        if not object then return end
+        local ok,current=pcall(read,object,key)
+        if not ok then return end
+        local records=self.groups[group]
+        if not records then records=setmetatable({},{__mode="k"});self.groups[group]=records end
+        local properties=records[object]
+        if not properties then properties={};records[object]=properties end
+        if not properties[key] then properties[key]={original=current} end
+        properties[key].applied=value
+        if current~=value then pcall(write,object,key,value) end
+    end
+    function state:Reset(group)
+        local records=self.groups[group]
+        if not records then return end
+        self.groups[group]=nil
+        for object,properties in pairs(records) do
+            for key,record in pairs(properties) do
+                local ok,current=pcall(read,object,key)
+                if ok and current==record.applied then pcall(write,object,key,record.original) end
+            end
+        end
+    end
+    function state:Destroy()
+        local groups={}
+        for group in pairs(self.groups) do table.insert(groups,group) end
+        for _,group in ipairs(groups) do self:Reset(group) end
+    end
+    return state
+end
+
+local function createWorldEffects(options)
+    local controller={dead=false,targets=setmetatable({},{__mode="k"}),connections={},scannedParticles=false}
+    local lighting=game:GetService("Lighting")
+    local overrides=createOverrides()
+    local function particle(object)
+        return object:IsA("ParticleEmitter") or object:IsA("Trail") or object:IsA("Beam")
+            or object:IsA("Smoke") or object:IsA("Fire") or object:IsA("Sparkles")
+    end
+    local function register(object)
+        if object:IsA("Atmosphere") or object:IsA("BlurEffect") or particle(object) then controller.targets[object]=true end
+    end
+    for _,object in ipairs(lighting:GetDescendants()) do register(object) end
+    if workspace.CurrentCamera then for _,object in ipairs(workspace.CurrentCamera:GetDescendants()) do register(object) end end
+    table.insert(controller.connections,lighting.DescendantAdded:Connect(register))
+    table.insert(controller.connections,workspace.DescendantAdded:Connect(register))
+    function controller:Refresh()
+        if self.dead then return end
+        if options.Particles.Value and not self.scannedParticles then
+            self.scannedParticles=true
+            for _,object in ipairs(workspace:GetDescendants()) do register(object) end
+        end
+        for _,group in ipairs({"Atmosphere","Fog","Blur","Particles","Shadows","Bright"}) do
+            if not options[group].Value then overrides:Reset(group) end
+        end
+        for object in pairs(self.targets) do
+            if not object.Parent then self.targets[object]=nil
+            elseif object:IsA("Atmosphere") and options.Atmosphere.Value then
+                overrides:Set("Atmosphere",object,"Density",0)
+                overrides:Set("Atmosphere",object,"Haze",0)
+                overrides:Set("Atmosphere",object,"Glare",0)
+            elseif object:IsA("BlurEffect") and options.Blur.Value then
+                overrides:Set("Blur",object,"Enabled",false)
+            elseif particle(object) and options.Particles.Value then
+                overrides:Set("Particles",object,"Enabled",false)
+            end
+        end
+        if options.Fog.Value then
+            overrides:Set("Fog",lighting,"FogEnd",1000000000)
+            overrides:Set("Fog",lighting,"FogStart",100000000)
+        end
+        if options.Shadows.Value then overrides:Set("Shadows",lighting,"GlobalShadows",false) end
+        if options.Bright.Value then
+            overrides:Set("Bright",lighting,"Brightness",options.Intensity.Value)
+            overrides:Set("Bright",lighting,"ClockTime",14)
+            overrides:Set("Bright",lighting,"Ambient",Color3.new(1,1,1))
+            overrides:Set("Bright",lighting,"OutdoorAmbient",Color3.new(1,1,1))
+            overrides:Set("Bright",lighting,"ExposureCompensation",0)
+        end
+    end
+    for _,option in pairs(options) do option:OnChanged(function() controller:Refresh() end) end
+    local elapsed=0
+    table.insert(controller.connections,run.Heartbeat:Connect(function(dt)
+        elapsed+=dt
+        if elapsed>=.3 then elapsed=0;controller:Refresh() end
+    end))
+    function controller:Destroy()
+        if self.dead then return end
+        self.dead=true
+        for _,connection in ipairs(self.connections) do connection:Disconnect() end
+        overrides:Destroy();table.clear(self.targets)
+    end
+    controller:Refresh()
+    return controller
+end
+
+local function createAutoStats(options)
+    local controller={dead=false,pending=nil,lastRequest=0}
+    local rs=game:GetService("ReplicatedStorage")
+    local names={}
+    for _,entry in ipairs(statDefinitions) do names[entry.label]=entry.key end
+    function controller:Stats()
+        local folder=rs:FindFirstChild("Stats"..me.Name)
+        return folder and folder:FindFirstChild("Stats")
+    end
+    function controller:SendUpgrade(key)
+        local events=rs:FindFirstChild("Events")
+        local remote=events and events:FindFirstChild("stats")
+        if not remote or not remote:IsA("RemoteEvent") then return false end
+        remote:FireServer(key,nil,1)
+        return true
+    end
+    function controller:Update()
+        if self.dead then return end
+        local stats=self:Stats()
+        local function value(key)
+            local entry=stats and stats:FindFirstChild(key)
+            return entry and entry:IsA("ValueBase") and tonumber(entry.Value)
+        end
+        options.Level:SetValue(value("Level") or "—")
+        local points=value("SkillPoints")
+        options.Points:SetValue(points or "—")
+        for _,entry in ipairs(statDefinitions) do options.Rows[entry.key]:SetValue(value(entry.key) or "—") end
+        if not options.Enabled.Value then self.pending=nil;options.Status:SetValue("Stopped");return end
+        local key=names[options.Selected.Value]
+        if not key then self.pending=nil;options.Status:SetValue("Select a stat");return end
+        if not stats or points==nil then options.Status:SetValue("Waiting for stats");return end
+        local current=value(key)
+        if current==nil then options.Status:SetValue("Stat unavailable");return end
+        if self.pending then
+            if current>self.pending.value or points<self.pending.points then
+                self.pending=nil
+            elseif os.clock()-self.pending.time>=3 then
+                options.Enabled:SetValue(false)
+                options.Status:SetValue("Upgrade not confirmed")
+                Window:Notify("Auto stats","Upgrade was not confirmed. The stat may be capped or unavailable.")
+                return
+            else options.Status:SetValue("Confirming upgrade");return end
+        end
+        if points<=0 then options.Status:SetValue("Waiting for points");return end
+        if os.clock()-self.lastRequest<.5 then return end
+        local ok,sent=pcall(self.SendUpgrade,self,key)
+        if not ok or not sent then options.Status:SetValue("Upgrade unavailable");return end
+        self.lastRequest=os.clock()
+        self.pending={key=key,value=current,points=points,time=self.lastRequest}
+        options.Status:SetValue("Upgrading "..options.Selected.Value)
+    end
+    options.Enabled:OnChanged(function() controller.pending=nil;controller:Update() end)
+    options.Selected:OnChanged(function() controller.pending=nil;controller:Update() end)
+    local elapsed=0
+    controller.connection=run.Heartbeat:Connect(function(dt)
+        elapsed+=dt
+        if elapsed>=.25 then elapsed=0;controller:Update() end
+    end)
+    function controller:Destroy()
+        if self.dead then return end
+        self.dead=true;self.connection:Disconnect();self.pending=nil
+    end
+    controller:Update()
+    return controller
+end
+
+local function createPlayerMisc(options)
+    local controller={dead=false,connections={},lastSafe=nil,environments=setmetatable({},{__mode="k"})}
+    local rs=game:GetService("ReplicatedStorage")
+    local collection=game:GetService("CollectionService")
+    local overrides=createOverrides()
+    local stash=Instance.new("Folder");stash.Name="AetherisStunStorage"
+    local savedTags=setmetatable({},{__mode="k"})
+    function controller:EnsureHooks()
+        local needsStamina=options.NoDashStamina.Value
+        local needsCooldown=options.NoDashCooldown.Value
+        if not needsStamina and not needsCooldown then return end
+        if needsStamina and not self.namecallOriginal then
+            local events=rs:FindFirstChild("Events")
+            local remote=events and events:FindFirstChild("takestam")
+            if type(hookmetamethod)~="function" or type(getnamecallmethod)~="function" or type(setnamecallmethod)~="function" then
+                options.NoDashStamina:SetValue(false)
+                Window:Notify("Player","No Dash Stamina is unavailable in this runtime.")
+            elseif remote then
+                local original
+                local hook=function(object,...)
+                    local method=getnamecallmethod()
+                    if not self.dead and options.NoDashStamina.Value and method=="FireServer" and object==remote
+                        and select(2,...)=="dash" then
+                        local gameCaller=type(checkcaller)=="function" and not checkcaller()
+                        if gameCaller or (type(getcallingscript)=="function" and getcallingscript()~=nil) then
+                            self.blockedDashRequests=(self.blockedDashRequests or 0)+1
+                            return
+                        end
+                    end
+                    setnamecallmethod(method)
+                    return original(object,...)
+                end
+                local ok=pcall(function()
+                    original=hookmetamethod(game,"__namecall",type(newcclosure)=="function" and newcclosure(hook) or hook)
+                end)
+                if ok then self.namecallOriginal=original
+                else
+                    options.NoDashStamina:SetValue(false)
+                    Window:Notify("Player","Could not enable No Dash Stamina.")
+                end
+            end
+        end
+        local util=rs:FindFirstChild("Util")
+        local movement=util and util:FindFirstChild("Movement")
+        local types=movement and movement:FindFirstChild("DashTypes")
+        local modules=type(getloadedmodules)=="function" and getloadedmodules() or {}
+        local regular=types and types:FindFirstChild("Regular")
+        if regular and not table.find(modules,regular) then table.insert(modules,regular) end
+        for _,module in ipairs(modules) do
+            if types and module:IsDescendantOf(types) then
+                local ok,result=pcall(require,module)
+                if ok and type(result)=="table" and type(result.start)=="function" then
+                    local moduleEnv=getfenv(result.start)
+                    if not self.environments[moduleEnv] then
+                        local inheritedTask=moduleEnv.task
+                        local inheritedGlobals=moduleEnv._G
+                        local taskProxy=setmetatable({},{__index=inheritedTask})
+                        taskProxy.wait=function(seconds,...)
+                            if not self.dead and options.NoDashCooldown.Value and type(seconds)=="number" and seconds>=.5 then
+                                return inheritedTask.wait(0,...)
+                            end
+                            return inheritedTask.wait(seconds,...)
+                        end
+                        local globalProxy=setmetatable({},{
+                            __index=inheritedGlobals,
+                            __newindex=function(_,key,value) inheritedGlobals[key]=value end,
+                        })
+                        rawset(globalProxy,"StamCheck",function(...)
+                            if not self.dead and options.NoDashStamina.Value then return true end
+                            return inheritedGlobals.StamCheck(...)
+                        end)
+                        self.environments[moduleEnv]={
+                            originalTask=rawget(moduleEnv,"task"),taskProxy=taskProxy,
+                            originalGlobals=rawget(moduleEnv,"_G"),globalProxy=globalProxy,
+                        }
+                        moduleEnv.task=taskProxy;moduleEnv._G=globalProxy
+                    end
+                end
+            end
+        end
+    end
+    local stunNames={Stun=true,Dizzed=true,frozen=true,PB=true,HitStun=true}
+    function controller:RestoreStun()
+        overrides:Reset("Stun")
+        for object in pairs(savedTags) do
+            if object.Parent then pcall(collection.AddTag,collection,object,"Stun") end
+            savedTags[object]=nil
+        end
+    end
+    function controller:SuppressStun(character,humanoid)
+        if collection:HasTag(character,"Stun") then
+            savedTags[character]=true;collection:RemoveTag(character,"Stun")
+        end
+        for _,child in ipairs(character:GetChildren()) do
+            if stunNames[child.Name] or (child:IsA("ObjectValue") and child:GetAttribute("isStun")~=nil) then
+                overrides:Set("Stun",child,"Parent",stash)
+            elseif child:IsA("ObjectValue") and child.Name~="playerOwner" and child:GetAttribute("NoStun")==nil then
+                overrides:Set("Stun",child,"@NoStun",true)
+            end
+        end
+        local folder=me:FindFirstChild("StunFolder")
+        if folder then for _,child in ipairs(folder:GetChildren()) do overrides:Set("Stun",child,"Parent",stash) end end
+        for _,name in ipairs({"Stunned","Dazed"}) do
+            if character:GetAttribute(name)~=nil then overrides:Set("Stun",character,"@"..name,false) end
+        end
+        if humanoid.WalkSpeed<1 then overrides:Set("Stun",humanoid,"WalkSpeed",self.walkSpeed or 16) end
+        if humanoid.JumpPower<1 then overrides:Set("Stun",humanoid,"JumpPower",self.jumpPower or 50) end
+        if humanoid.PlatformStand then overrides:Set("Stun",humanoid,"PlatformStand",false) end
+    end
+    function controller:BindCharacter(character)
+        self.lastSafe=nil;self.character=character
+        self:RestoreStun();overrides:Reset("Animations")
+        if self.animationConnection then self.animationConnection:Disconnect();self.animationConnection=nil end
+        if self.characterConnection then self.characterConnection:Disconnect();self.characterConnection=nil end
+        if not character then return end
+        local function bindAnimator(object)
+            if object:IsA("Animator") and object:IsDescendantOf(character) then
+                if self.animationConnection then self.animationConnection:Disconnect() end
+                self.animator=object
+                self.animationConnection=object.AnimationPlayed:Connect(function(track)
+                    if not self.dead and options.NoAnimations.Value then track:Stop(0) end
+                end)
+            end
+        end
+        for _,object in ipairs(character:GetDescendants()) do if object:IsA("Animator") then bindAnimator(object);break end end
+        self.characterConnection=character.DescendantAdded:Connect(bindAnimator)
+    end
+    function controller:Update()
+        if self.dead then return end
+        local character=me.Character
+        if character~=self.character then self:BindCharacter(character) end
+        local root=character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        if not root or not humanoid or humanoid.Health<=0 then
+            if self.water then self.water:Destroy();self.water=nil end
+            return
+        end
+        if humanoid.WalkSpeed>1 then self.walkSpeed=humanoid.WalkSpeed end
+        if humanoid.JumpPower>1 then self.jumpPower=humanoid.JumpPower end
+        if options.NoStun.Value then self:SuppressStun(character,humanoid) else self:RestoreStun() end
+        if options.NoAnimations.Value then
+            local animate=character:FindFirstChild("Animate")
+            if animate and animate:IsA("LocalScript") then overrides:Set("Animations",animate,"Disabled",true) end
+            if self.animator then for _,track in ipairs(self.animator:GetPlayingAnimationTracks()) do track:Stop(0) end end
+        else overrides:Reset("Animations") end
+        if options.WalkOnWater.Value then
+            if not self.water then
+                local plane=Instance.new("Part")
+                plane.Name="AetherisWaterWalk";plane.Size=Vector3.new(18,.5,18)
+                plane.Transparency=1;plane.Anchored=true;plane.CanCollide=true;plane.CanTouch=false;plane.CanQuery=false
+                plane.Parent=workspace;self.water=plane
+            end
+            local env=type(getrenv)=="function" and getrenv()._G
+            local sea=env and tonumber(env.SeaLevel) or -2.718
+            self.water.Position=Vector3.new(root.Position.X,sea-.25,root.Position.Z)
+        elseif self.water then self.water:Destroy();self.water=nil end
+        if not options.NoVoid.Value then return end
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={character,self.water or character}
+        params.IgnoreWater=true;params.RespectCanCollide=true
+        local standing=humanoid.HipHeight+root.Size.Y*.5+(humanoid.RigType==Enum.HumanoidRigType.R6 and 2 or 0)
+        local ground=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
+        if ground and ground.Normal.Y>=.55 and root.AssemblyLinearVelocity.Y>-8 then self.lastSafe=root.CFrame end
+        self:RecoverVoid(root)
+    end
+    function controller:RecoverVoid(root)
+        if self.dead or not options.NoVoid.Value or not self.lastSafe or root.Position.Y>=workspace.FallenPartsDestroyHeight+80 then return false end
+        root.CFrame=self.lastSafe+Vector3.new(0,2,0)
+        root.AssemblyLinearVelocity=Vector3.zero;root.AssemblyAngularVelocity=Vector3.zero
+        return true
+    end
+    for _,option in pairs(options) do option:OnChanged(function()
+        if controller.dead then return end
+        controller:EnsureHooks();controller:Update()
+    end) end
+    controller:BindCharacter(me.Character)
+    local elapsed=0
+    table.insert(controller.connections,run.PreSimulation:Connect(function(dt)
+        controller:Update()
+        elapsed+=dt
+        if elapsed>=1 then elapsed=0;controller:EnsureHooks() end
+    end))
+    function controller:Destroy()
+        if self.dead then return end
+        self.dead=true
+        for _,connection in ipairs(self.connections) do connection:Disconnect() end
+        if self.animationConnection then self.animationConnection:Disconnect() end
+        if self.characterConnection then self.characterConnection:Disconnect() end
+        if self.water then self.water:Destroy();self.water=nil end
+        self:RestoreStun();overrides:Destroy()
+        if self.namecallOriginal then pcall(hookmetamethod,game,"__namecall",self.namecallOriginal);self.namecallOriginal=nil end
+        for env,record in pairs(self.environments) do
+            if rawget(env,"task")==record.taskProxy then env.task=record.originalTask end
+            if rawget(env,"_G")==record.globalProxy then env._G=record.originalGlobals end
+        end
+        table.clear(self.environments)
+        stash:Destroy()
+    end
+    controller:Update()
+    return controller
+end
 
 local function createPlayerESP(options,environment)
     environment=environment or {}
@@ -2279,6 +2710,13 @@ local function createPeliFarm(options, tracker)
     return farm
 end
 
+local worldEffects=createWorldEffects(worldOptions)
+local playerMisc=createPlayerMisc(miscOptions)
+local autoStats=createAutoStats(statOptions)
+Window.WorldEffects=worldEffects
+Window.PlayerMisc=playerMisc
+Window.AutoStats=autoStats
+
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
 local chestRenderer = createPeliChestESP(chestOptions)
@@ -2301,6 +2739,9 @@ run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,function(dt)
 end)
 Window.gui.Destroying:Once(function()
     run:UnbindFromRenderStep(step)
+    worldEffects:Destroy()
+    playerMisc:Destroy()
+    autoStats:Destroy()
     espPreview:Destroy()
     espRenderer:Destroy()
     peliFarm:Destroy()
@@ -2383,26 +2824,6 @@ Background:AddSlider("Dim", {
     Suffix = "%",
     Callback = function(value) Window:SetDim(value / 100) end,
 })
-
-local Lighting = game:GetService("Lighting")
-local originalShadows
-local Shadows = Background:AddToggle("DisableShadows", {
-    Text = "Disable shadows",
-    Save = false,
-    Keybind = { Mode = "Toggle", ShowInTray = true },
-    Callback = function(disabled)
-        if disabled then
-            if originalShadows == nil then originalShadows = Lighting.GlobalShadows end
-            Lighting.GlobalShadows = false
-        elseif originalShadows ~= nil then
-            Lighting.GlobalShadows = originalShadows
-            originalShadows = nil
-        end
-    end,
-})
-Window.gui.Destroying:Once(function()
-    if originalShadows ~= nil then Lighting.GlobalShadows = originalShadows end
-end)
 
 local Session = Tabs.Preferences:AddLeftSection("Session", "user")
 
