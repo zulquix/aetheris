@@ -1554,6 +1554,18 @@ local function navAnimate(w,obj,props,seconds,after,delay,instant)
         w:animate(obj,props,seconds,after,delay)
     end
 end
+local function navLabelX(page)
+    if page.isGroup then return page.sub and 20 or 10 end
+    return page.sub and 45 or 35
+end
+local function groupNav(page)
+    page.isGroup=true
+    page.icon.Visible=false
+    local x=navLabelX(page)
+    page.label.Size=U(1,-x-32,1,0)
+    navMotionPreference(page.w)
+    navAnimate(page.w,page.label,{Position=offset(x+(page.navState=="selected" and 2 or 0),0)},0,nil,nil,true)
+end
 local function navRow(page,ico)
     local w=page.w
     local nested=page.sub~=nil
@@ -1610,7 +1622,7 @@ local function navRow(page,ico)
         page.hovered=on
         navMotionPreference(w)
         local selected=page.navState=="selected"
-        local textX=x+25+(selected and 2 or 0)
+        local textX=navLabelX(page)+(selected and 2 or 0)
         navAnimate(w,hover,{BackgroundTransparency=on and .94 or 1},.16)
         navAnimate(w,page.label,{Position=offset(textX+(on and not w.navReducedMotion and 3 or 0),0),
             TextColor3=on and white or selected and ink or page.navState=="parent" and dim or hex("A7A7A7")},.17)
@@ -1637,7 +1649,7 @@ local function paintRow(page,selected,parent)
     local w=page.w
     navMotionPreference(w)
     page.label.FontFace=face(selected and "SemiBold" or "Medium")
-    local textX=(page.sub and 45 or 35)+(selected and 2 or 0)
+    local textX=navLabelX(page)+(selected and 2 or 0)
     navAnimate(w,page.label,{Position=offset(textX+(page.hovered and not w.navReducedMotion and 3 or 0),0),
         TextColor3=selected and ink or parent and dim or hex("A7A7A7")},.19)
     navAnimate(w,page.icon,{ImageColor3=selected and white or parent and dim or muted},.19)
@@ -1688,6 +1700,7 @@ function Page:AddSubTab(name,ico)
         self.arrow=right(icon(w,self.bg,"down",0,0,14,muted),7,10)
         self.label.Size=U(1,-60,1,0)
     end
+    groupNav(self)
     navRow(sub,ico or "layers")
     if w.current==self then w:SelectTab(self,sub) else w:navLayout() end
     return sub
@@ -1828,7 +1841,9 @@ function Window:AddTab(name,ico,category)
 end
 -- Groups reuse nested pages, including folding and last-selected-page behavior.
 function Window:AddTabGroup(name,ico,category)
-    return self:AddTab(name,ico or "layers",category)
+    local tab=self:AddTab(name,ico or "layers",category)
+    groupNav(tab)
+    return tab
 end
 function Window:Search(query)
     local out={}
