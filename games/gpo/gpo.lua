@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/2c3d017efd6c2393ec2d6d07c8aab15cd1613e7f/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/33a4609c9db7c07c6ea769816f479dfe93bbf512/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -347,13 +347,6 @@ local utilityOptions = {}
 local playerUtilities
 do
     local Movement=Tabs.MiscPlayer:AddLeftSection("Movement","bolt")
-    Movement:AddButton({Id="InjectMovement",Text="Inject",Icon="bolt",Save=false,
-        Tooltip="Bypasses the client floor-wait check while Fly or Speed is active. Server movement checks still apply.",
-        Callback=function() if playerUtilities then playerUtilities:InjectMovement() end end,
-    })
-    utilityOptions.InjectionStatus=Movement:AddReadout("MovementInjectionStatus",{
-        Text="Client check",Default="Not injected",Save=false,Split=.35,
-    })
     utilityOptions.Fly=Movement:AddToggle("EnableFly",{Text="Enable Fly",Default=false})
     utilityOptions.FlyMethod=Movement:AddDropdown("FlyMethod",{Text="Fly Method",Values={"Velocity","CFrame"},Default="Velocity"})
     utilityOptions.FlySpeed=Movement:AddSlider("FlySpeed",{Text="Fly Speed",Min=1,Max=300,Default=60,Increment=1,Suffix=" studs/s"})
@@ -844,41 +837,6 @@ local function createPlayerUtilities(options)
     local function watch(signal,callback) table.insert(controller.connections,signal:Connect(callback)) end
     local function finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
     local function notify(text) if not controller.dead and not Window.dead then Window:Notify("Player",text) end end
-    function controller:RemoveMovementInjection()
-        local injection=self.movementInjection;self.movementInjection=nil
-        if injection then
-            local ok,current=pcall(getcallbackvalue,injection.remote,"OnClientInvoke")
-            if ok and current==injection.callback then injection.remote.OnClientInvoke=injection.original end
-        end
-    end
-    function controller:InjectMovement()
-        if type(getcallbackvalue)~="function" then notify("Client callback inspection is unavailable.");return false end
-        local events=game:GetService("ReplicatedStorage"):FindFirstChild("Events")
-        local remote=events and events:FindFirstChild("IsTouchingFloor")
-        if not remote or not remote:IsA("RemoteFunction") then
-            options.InjectionStatus:SetValue("Check unavailable");notify("The client floor check is unavailable.");return false
-        end
-        local ok,original=pcall(getcallbackvalue,remote,"OnClientInvoke")
-        if not ok or type(original)~="function" then options.InjectionStatus:SetValue("Check not ready");return false end
-        if self.movementInjection and original==self.movementInjection.callback then return true end
-        self:RemoveMovementInjection()
-        local injection={remote=remote,original=original}
-        local envOk,environment=pcall(getfenv,original)
-        local globals=envOk and environment._G or _G
-        injection.callback=function(...)
-            if not self.dead and self.movementInjection==injection and (options.Fly.Value or options.Speed.Value) then
-                local record=globals and globals.RecordIncomingRemoteFunction
-                if type(record)=="function" then pcall(record,remote,...) end
-                return true
-            end
-            return original(...)
-        end
-        remote.OnClientInvoke=injection.callback
-        self.movementInjection=injection
-        options.InjectionStatus:SetValue("Floor check injected")
-        notify("Client floor check injected. Server flight, speed and teleport limits still apply.")
-        return true
-    end
     function controller:Character()
         local character=me.Character
         local root=character and character:FindFirstChild("HumanoidRootPart")
@@ -1380,7 +1338,7 @@ local function createPlayerUtilities(options)
         run:UnbindFromRenderStep(renderKey)
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
         table.clear(self.connections)
-        self:RemoveMovementInjection();self:CancelReset();self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
+        self:CancelReset();self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
         if self.activeTool then pcall(self.activeTool.Deactivate,self.activeTool);self.activeTool=nil end
         if self.rejoinTask then pcall(task.cancel,self.rejoinTask);self.rejoinTask=nil end
         if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog);self.rejoinWatchdog=nil end
@@ -3908,4 +3866,3 @@ if type(resume) == "table" and resume.expires and resume.expires >= os.time() th
 end
 
 return Window
-
