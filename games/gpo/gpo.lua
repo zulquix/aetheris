@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/65ee5b9bb76d01f1448e97ff94258c826d111cc8/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/7314266795bbc6398f0428bc196941efadf778ef/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
