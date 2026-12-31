@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/0c60a74980bacbab26455510ee4421066ca749ca/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/69bf19b3f38ff4acea7ccb3433aa30f78313db51/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -48,12 +48,12 @@ local Window = Library:CreateWindow({
 })
 
 local Tabs = {
-    Home = Window:AddTab("Home", "house", "General"),
+    Home = Window:AddTab("Home", "aetheris-home", "General"),
     Main = Window:AddTabGroup("Main", "layout-grid", "General"),
     Misc = Window:AddTabGroup("Misc", "sliders-horizontal", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
-    Profiles = Window:AddTab("Profiles", "folder", "System"),
-    Preferences = Window:AddTab("Preferences", "settings", "System"),
+    Profiles = Window:AddTab("Profiles", "aetheris-profiles", "System"),
+    Preferences = Window:AddTab("Preferences", "aetheris-preferences", "System"),
 }
 
 Tabs.KaitunFarm = Tabs.Main:AddTab("Kaitun Farm", "kraken")
