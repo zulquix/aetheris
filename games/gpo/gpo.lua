@@ -1688,36 +1688,63 @@ local function createPeliFarm(options, tracker)
         end
         self.movementRoot,self.movementHumanoid=nil,nil
     end
-    function farm:PlanLedge(from, goal, params)
+    function farm:ProbeObstacle(from, goal, params)
         local _,root,humanoid=self:Character()
         if not root then return end
         local flat=Vector3.new(goal.X-from.X,0,goal.Z-from.Z)
         if flat.Magnitude<.25 then return end
         local direction=flat.Unit
-        local reach=math.min(5,flat.Magnitude)
-        local obstacle=workspace:Blockcast(CFrame.new(from),Vector3.new(3.2,4.2,3.2),direction*reach,params)
-        if not obstacle then return end
+        local reach=math.min(8,math.max(3,flat.Magnitude))
+        local hit=workspace:Blockcast(CFrame.new(from),bodySize,direction*reach,params)
         local standing=self:StandingHeight(humanoid,root)
-        local top=workspace:Raycast(obstacle.Position+direction*.7+Vector3.new(0,8,0),Vector3.new(0,-16,0),params)
-        if not top or top.Normal.Y<.55 then return end
-        local height=top.Position.Y+standing+.3
-        if height-from.Y>7 or top.Position.Y<from.Y-standing+.35 then return end
-        local beyond=from+direction*(obstacle.Distance+4.7)
-        local landingHit=workspace:Raycast(Vector3.new(beyond.X,height+2,beyond.Z),
-            Vector3.new(0,-standing-11,0),params)
-        if not landingHit or landingHit.Normal.Y<.55 then return end
-        local landing=Vector3.new(beyond.X,landingHit.Position.Y+standing+.2,beyond.Z)
-        if landing.Y<from.Y-5 or landing.Y>from.Y+7 then return end
-        local up=Vector3.new(from.X,height,from.Z)
-        local across=Vector3.new(landing.X,height,landing.Z)
-        if not self:ClearSegment(from,up,params) or not self:ClearSegment(up,across,params)
-            or not self:ClearSegment(across,landing,params) then return end
-        return {from,up,across,landing}
+        for _,offset in ipairs({-standing+.6,-1,1}) do
+            local ray=workspace:Raycast(from+Vector3.new(0,offset,0),direction*(reach+1.6),params)
+            if ray and math.abs(ray.Normal.Y)<.65 then
+                local distance=math.max(0,(ray.Position-from):Dot(direction)-1.6)
+                if not hit or distance<hit.Distance then hit=ray end
+            end
+        end
+        return hit,direction
     end
-    function farm:TryLedge(goal, params, token)
+    function farm:PlanLedge(from, goal, params, allowDrop)
+        local _,root,humanoid=self:Character()
+        if not root then return end
+        local obstacle,direction=self:ProbeObstacle(from,goal,params)
+        if not obstacle or math.abs(obstacle.Normal.Y)>.65 then return end
+        local standing=self:StandingHeight(humanoid,root)
+        local into=Vector3.new(-obstacle.Normal.X,0,-obstacle.Normal.Z)
+        if into.Magnitude<.1 then into=direction else into=into.Unit end
+        local top=workspace:Raycast(obstacle.Position+into*.8+Vector3.new(0,9,0),Vector3.new(0,-18,0),params)
+        if not top or top.Normal.Y<.55 then return end
+        local height=top.Position.Y+standing+.4
+        if height-from.Y>7 or top.Position.Y<from.Y-standing+.35 then return end
+        local distance=math.max(0,(obstacle.Position-from):Dot(direction))
+        local up=Vector3.new(from.X,height,from.Z)
+        if not self:ClearSegment(from,up,params) then return end
+        for _,clearance in ipairs({3.8,5.5,7.5}) do
+            local beyond=from+direction*(distance+clearance)
+            local landingHit=workspace:Raycast(Vector3.new(beyond.X,height+2,beyond.Z),
+                Vector3.new(0,-(allowDrop and 180 or standing+11),0),params)
+            if not landingHit or landingHit.Normal.Y<.55 or landingHit.Material==Enum.Material.Water then continue end
+            local landing=Vector3.new(beyond.X,landingHit.Position.Y+standing+.2,beyond.Z)
+            if landing.Y>from.Y+7 then continue end
+            local dropping=landing.Y<from.Y-5
+            if dropping and not allowDrop then continue end
+            local across=Vector3.new(landing.X,height,landing.Z)
+            if not self:ClearSegment(up,across,params) then continue end
+            if dropping then
+                if not self:ClearSegment(across,landing,params) then continue end
+                local route={from,up,across}
+                route.drop=true;route.direction=direction
+                return route
+            end
+            if self:ClearSegment(across,landing,params) then return {from,up,across,landing} end
+        end
+    end
+    function farm:TryLedge(goal, params, token, allowDrop)
         local character,root,humanoid=self:Character()
         if not root or not self:Active(token) then return false end
-        local route=self:PlanLedge(root.Position,goal,params)
+        local route=self:PlanLedge(root.Position,goal,params,allowDrop)
         if not route then return false end
         if self.tween then self.tween:Cancel();self.tween:Destroy();self.tween=nil end
         humanoid:MoveTo(root.Position)
@@ -1735,6 +1762,18 @@ local function createPeliFarm(options, tracker)
                 root.AssemblyLinearVelocity=Vector3.zero
                 if not self:Pause(.04,token) then return false end
             end
+        end
+        if route.drop then
+            self:SetStatus("Cleared rim; landing below")
+            humanoid:MoveTo(root.Position+route.direction*3)
+            local deadline=os.clock()+8
+            local landed=false
+            while self:Active(token) and me.Character==character and humanoid.Health>0 and os.clock()<deadline do
+                local floor=workspace:Raycast(root.Position,Vector3.new(0,-self:StandingHeight(humanoid,root)-1,0),params)
+                if floor and root.AssemblyLinearVelocity.Y>-8 then landed=true;break end
+                run.Heartbeat:Wait()
+            end
+            if not landed then return false end
         end
         self:SetStatus("Ledge cleared; replanning to chest")
         return true
@@ -1782,6 +1821,12 @@ local function createPeliFarm(options, tracker)
                 end
             end
             local action=actions[i]
+            local chestBase=self:ChestBase(chest)
+            local descending=chestBase and chestBase.Position.Y<root.Position.Y-12
+            if type(action)~="table" and self:ProbeObstacle(root.Position,obstacleGoal,params)
+                and self:TryLedge(obstacleGoal,params,token,descending) then
+                self:ReleaseMovement();return false,"Obstacle cleared; replan same chest",true
+            end
             if action=="Walk" and self:GroundRoute(root.Position,goal,params) then action=nil end
             if type(action)=="table" and action.kind=="PillarStep" then
                 local ok,reason=self:PillarStep(goal,action,params,token)
@@ -1808,7 +1853,7 @@ local function createPeliFarm(options, tracker)
                     if distance<bestDistance-.35 then bestDistance=distance;lastProgress=os.clock() end
                     if os.clock()-lastProgress>.7 and ledgeAttempts<2 then
                         ledgeAttempts+=1;lastProgress=os.clock()
-                        if self:TryLedge(obstacleGoal,params,token) then
+                        if self:TryLedge(obstacleGoal,params,token,descending) then
                             self:ReleaseMovement();return false,"Ledge cleared; replan same chest",true
                         end
                         humanoid.Jump=true
@@ -1826,7 +1871,7 @@ local function createPeliFarm(options, tracker)
                 end
                 local segment=self:GroundRoute(root.Position,goal,params)
                 if not segment then
-                    local cleared=self:TryGroundContour(obstacleGoal,params,token) or self:TryLedge(obstacleGoal,params,token)
+                    local cleared=self:TryGroundContour(obstacleGoal,params,token) or self:TryLedge(obstacleGoal,params,token,descending)
                     self:ReleaseMovement()
                     return false,cleared and "Ledge cleared; replan same chest" or "Ground route changed",cleared
                 end
@@ -1847,7 +1892,7 @@ local function createPeliFarm(options, tracker)
                     if self:NearChest(chest,24) then self:ReleaseMovement();return true end
                     local ground=workspace:Raycast(root.Position,Vector3.new(0,-standing-2,0),params)
                     if ground and not self:ClearSegment(root.Position,goal,params) then
-                        local cleared=self:TryGroundContour(obstacleGoal,params,token) or self:TryLedge(obstacleGoal,params,token)
+                        local cleared=self:TryGroundContour(obstacleGoal,params,token) or self:TryLedge(obstacleGoal,params,token,descending)
                         self:ReleaseMovement()
                         return false,cleared and "Ledge cleared; replan same chest" or "Ledge route blocked",cleared
                     end
@@ -2152,6 +2197,13 @@ local function createPeliFarm(options, tracker)
                     reachedChest=true
                     success,reason=self:OpenChest(chest,token)
                     if success then break end
+                elseif self:Active(token) and routeRecoveries<12 then
+                    local base=self:ChestBase(chest)
+                    if base and self:TryLedge(base.Position,self:Query(chest),token,base.Position.Y<root.Position.Y-12) then
+                        routeRecoveries+=1
+                        attempt-=1
+                        reason="Obstacle cleared; replan same chest"
+                    end
                 end
                 if reachedChest and not success and self:Active(token) then
                     if not self:Pause(.35,token) then break end
