@@ -86,6 +86,14 @@ do
     end)
 end
 
+local entityFarmOptions = {}
+do
+    local targets = Tabs.EntityFarm:AddLeftSection("Entity Farm", "entity-farm")
+    entityFarmOptions.Mob = targets:AddDropdown("EntityFarmMob", {
+        Text = "Target mob", Values = {}, AllowNull = true, Placeholder = "Select a mob...",
+        Tooltip = "One entry per mob name. Targets stay listed after death or despawn.",
+    })
+end
 local espOptions = {}
 do
     local PlayerESP = Tabs.Player:AddLeftSection("Player ESP", "user")
@@ -2106,6 +2114,189 @@ end
 -- The preview uses the same ESP renderer with a viewport projection adapter.
 -- No preview objects, poses or health values are applied to the real character.
 
+-- Keep target choices separate from the currently streamed/alive NPC roster.
+local function createEntityFarmCatalog(dropdown, environment)
+    environment = environment or {}
+    local Players = game:GetService("Players")
+    local Http = game:GetService("HttpService")
+    local Replicated = game:GetService("ReplicatedStorage")
+    local catalog = { names = {}, roots = {}, connections = {}, dead = false, initializing = true }
+    local cachePath = "Aetheris/GPOEntityCatalog.json"
+    -- Known combat NPCs across seas, raids and events. Runtime discovery extends this list.
+    -- Reference catalogs: https://www.gpo.gg/bosses and https://bloxdex.gg/games/grand-piece-online/wiki/bosses
+    local seeds = environment.SeedNames or {
+        "Ashen", "Axe Hand Logan", "Ba'al", "Banana Chocolate Homie", "Bandit", "Bandit Boss",
+        "Basilisk", "Bellom", "Big Mama", "Blo The Bunny", "Blugori", "Borj", "Bruno",
+        "Captain Zhen", "Castle Guard", "Chore Boy", "Civilians", "Clown Pirate", "Corrupt Marine",
+        "Crab King Cho", "Crab Minion", "Crazy Wolf", "Cupid Queen", "Cupid Queen Guards",
+        "Dark Smiley Homie", "Demon Jester", "Desert Bandit", "Donmingo", "Donmingo Family",
+        "Dragon Emperor", "Elo The Bunny", "Fishman Karate User", "Flame Admiral Zeke",
+        "Flying Santa", "Ghost Princess", "Gingerbread Man", "Gladiator", "Gorilla King",
+        "Gravito", "Gravito's Guards", "Gravito's Undermen", "Hawk Eye", "Head Guardian",
+        "Impel Down Elite High Guard", "Impel Guard", "Juice Empress", "Juzo the Diamondback",
+        "Kelvin, The Nutcracker", "Kingdom Guard", "Kraken", "Krampus, The Ravager", "Krieg Pirate",
+        "Law", "Leo", "Love Empress", "Lucid", "Lucid's Lad", "Lucid's Righthand", "Lucy",
+        "Malcolm", "Malcolm's Undermen", "Manticore", "Marine Fort Bouncer", "Marine Fort Gunner",
+        "Marine Fort Kiribachi User", "Marine Fort Sniper", "Marine Fort Swordman", "Megalodon",
+        "Mini Bunny", "Mochi Emperor", "Monkey", "Moria, The Shadow King", "Musashi", "Neptune",
+        "Pharaoh Akshan", "Pica", "Radiant Admiral", "Red Apple Homie", "Resurrected Ba'al",
+        "Roger", "Ryu", "Ryuma", "Santa", "Santa's Elf", "Santa's Sleigh", "Saw Shark",
+        "Saw Shark Pirate", "Scientist", "Scorpion", "Sea Serpent", "Shark", "Shell's Bandit",
+        "Skeleton Pirate", "Sky District Bandit", "Sky Guardian", "Soul King", "Sphinx",
+        "Strawberry Cake Homie", "Supreme Giftbox, Rocky", "Thanos", "Thunder God",
+        "Transylvania Zombie", "True Demon Ba'al", "Wandering Soul", "Worshipper NPCs", "Yeti",
+        "Zombie", "Zombie Knight", "Zou Inhabitant",
+    }
+    local function clean(value)
+        if type(value) ~= "string" then return nil end
+        local name = value:gsub("<[^>]->", ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
+        if name == "" or #name > 100 or name:find("%c") then return nil end
+        return name
+    end
+    function catalog:GetNames()
+        local result = {}
+        for _, name in pairs(self.names) do table.insert(result, name) end
+        table.sort(result, function(a, b) return a:lower() < b:lower() end)
+        return result
+    end
+    local function save()
+        if environment.MemoryOnly or not catalog.dirty or type(writefile) ~= "function" then return end
+        local ok = pcall(function()
+            if type(makefolder) == "function" and not (type(isfolder) == "function" and isfolder("Aetheris")) then
+                pcall(makefolder, "Aetheris")
+            end
+            writefile(cachePath, Http:JSONEncode({ version = 1, names = catalog:GetNames() }))
+        end)
+        if ok then catalog.dirty = false end
+    end
+    function catalog:Flush()
+        if self.dead then return end
+        self.pending = false
+        -- SetItems receives the complete catalog, never just the living NPCs.
+        dropdown:SetItems(self:GetNames(), dropdown.Value, true)
+        if self.dirty and not self.savePending then
+            self.savePending = true
+            task.delay(1, function()
+                self.savePending = false
+                if not self.dead then save() end
+            end)
+        end
+    end
+    function catalog:AddName(value)
+        local name = clean(value)
+        if self.dead or not name then return false end
+        local key = name:lower()
+        if self.names[key] then return false end
+        self.names[key] = name
+        self.dirty = true
+        if not self.initializing and not self.pending then
+            self.pending = true
+            task.delay(.15, function() if not self.dead then self:Flush() end end)
+        end
+        return true
+    end
+    function catalog:Observe(model)
+        if self.dead or not model:IsA("Model") or Players:GetPlayerFromCharacter(model) then return end
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.MaxHealth <= 0 or humanoid.MaxHealth == math.huge then return end
+        local info = model:FindFirstChild("Info")
+        local hostile = info and info:FindFirstChild("Hostile")
+        local respawn = info and info:FindFirstChild("RespawnTime")
+        local boss = model:FindFirstChild("Boss")
+        local name = clean(model.Name)
+        local known = name and self.names[name:lower()] ~= nil
+        local fightable = (hostile and hostile:IsA("BoolValue") and hostile.Value)
+            or (respawn and respawn:IsA("NumberValue") and respawn.Value >= 0)
+            or (boss and boss:IsA("BoolValue") and boss.Value)
+            or model:GetAttribute("Hostile") == true or known
+        -- Health is deliberately not tested: dead mobs remain valid catalog entries.
+        if fightable then self:AddName(name) end
+    end
+    local function unbind(root)
+        local state = catalog.roots[root]
+        if not state then return end
+        catalog.roots[root] = nil
+        for _, connection in ipairs(state.connections) do connection:Disconnect() end
+        for _, connections in pairs(state.watched) do
+            for _, connection in ipairs(connections) do connection:Disconnect() end
+        end
+    end
+    local function bind(root, parent)
+        if catalog.dead or catalog.roots[root] then return end
+        local state = { connections = {}, watched = {} }
+        catalog.roots[root] = state
+        local function inspect(object)
+            if catalog.dead or catalog.roots[root] ~= state then return end
+            local model = object
+            while model and model ~= root do
+                if model:IsA("Model") then catalog:Observe(model) end
+                model = model.Parent
+            end
+        end
+        local function added(object)
+            inspect(object)
+            if state.watched[object] then return end
+            local connections = {}
+            if object:IsA("Model") then
+                table.insert(connections, object:GetPropertyChangedSignal("Name"):Connect(function() inspect(object) end))
+                table.insert(connections, object:GetAttributeChangedSignal("Hostile"):Connect(function() inspect(object) end))
+            elseif object:IsA("Humanoid") then
+                table.insert(connections, object:GetPropertyChangedSignal("MaxHealth"):Connect(function() inspect(object) end))
+            elseif (object.Name == "Hostile" and object:IsA("BoolValue"))
+                or (object.Name == "Boss" and object:IsA("BoolValue"))
+                or (object.Name == "RespawnTime" and object:IsA("NumberValue")) then
+                table.insert(connections, object.Changed:Connect(function() inspect(object) end))
+            end
+            if #connections > 0 then state.watched[object] = connections end
+        end
+        table.insert(state.connections, root.DescendantAdded:Connect(added))
+        table.insert(state.connections, root.DescendantRemoving:Connect(function(object)
+            local connections = state.watched[object]
+            if connections then
+                for _, connection in ipairs(connections) do connection:Disconnect() end
+                state.watched[object] = nil
+            end
+            -- Removing a model never removes its name or changes the selected target.
+        end))
+        table.insert(state.connections, root.AncestryChanged:Connect(function()
+            if root.Parent ~= parent then unbind(root) end
+        end))
+        for _, object in ipairs(root:GetDescendants()) do added(object) end
+    end
+    for _, name in ipairs(seeds) do catalog:AddName(name) end
+    if not environment.MemoryOnly and type(readfile) == "function" then
+        local ok, data = pcall(function() return Http:JSONDecode(readfile(cachePath)) end)
+        if ok and type(data) == "table" and data.version == 1 and type(data.names) == "table" then
+            for _, name in ipairs(data.names) do catalog:AddName(name) end
+        end
+    end
+    local sources = environment.Sources or {
+        { Parent = workspace, Name = "NPCs" },
+        { Parent = Replicated, Name = "NPCCache" },
+        { Parent = Replicated, Name = "DeadNPCs" },
+    }
+    for _, source in ipairs(sources) do
+        table.insert(catalog.connections, source.Parent.ChildAdded:Connect(function(object)
+            if object.Name == source.Name then bind(object, source.Parent) end
+        end))
+        local root = source.Parent:FindFirstChild(source.Name)
+        if root then bind(root, source.Parent) end
+    end
+    function catalog:Destroy()
+        if self.dead then return end
+        save()
+        self.dead = true
+        for _, connection in ipairs(self.connections) do connection:Disconnect() end
+        table.clear(self.connections)
+        local roots = {}
+        for root in pairs(self.roots) do table.insert(roots, root) end
+        for _, root in ipairs(roots) do unbind(root) end
+    end
+    catalog.initializing = false
+    catalog:Flush()
+    return catalog
+end
+
 local function createEntityRoster()
     local roster={records={},connections={},rootConnections={},dead=false}
     local removed={listeners={}}
@@ -3946,6 +4137,9 @@ Window.AutoAds=autoAds
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
 local entityRoster=createEntityRoster()
+local entityFarmCatalog=createEntityFarmCatalog(entityFarmOptions.Mob)
+Window.EntityFarmCatalog=entityFarmCatalog
+Window.EntityFarmOptions=entityFarmOptions
 local entityRenderer=createPlayerESP(entityOptions,{
     Name="AetherisEntityESP",Players=entityRoster,GetRoot=entityRoster.GetRoot,
     GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
@@ -3996,6 +4190,7 @@ Window.gui.Destroying:Once(function()
     espRenderer:Destroy()
     entityRenderer:Destroy()
     entityPreview:Destroy()
+    entityFarmCatalog:Destroy()
     entityRoster:Destroy()
     peliFarm:Destroy()
     chestRenderer:Destroy()
