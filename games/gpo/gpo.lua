@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/56ea60d6d9c7ea8f92292f91d2043e92cfea97b4/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/43b31c19e03053d933eb804f144c7a5f82bf5dc0/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -56,6 +56,7 @@ local Tabs = {
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
 
+Tabs.KaitunFarm = Tabs.Main:AddTab("Kaitun Farm", "kraken")
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
 Tabs.Entities = Tabs.Visuals:AddTab("Entities", "target")
@@ -284,10 +285,16 @@ do
     function statOptions.Selected:normalize(value)
         return normalizeSelection(self,type(value)=="string" and {value} or value)
     end
+    statOptions.MaxLevel=Auto:AddReadout("AutoStatsMaxLevel",{
+        Text="Level cap",Default="Reading game limit",Save=false,Split=.4,
+    })
+    statOptions.Budget=Auto:AddReadout("AutoStatsBudget",{
+        Text="Planned points",Default="Reading game limit",Save=false,Split=.4,
+    })
     for _,entry in ipairs(statDefinitions) do
         statOptions.Goals[entry.key]=Auto:AddInput("AutoStatGoal"..entry.key,{
             Text=entry.label.." target",Default="0",Placeholder="Final stat value",
-            Tooltip="Final total for your build. A target of 0 leaves this stat unchanged.",
+            Tooltip="Final total for this stat. Targets share the game's maximum point budget. 0 leaves this stat unchanged.",
         })
     end
     statOptions.Enabled=Auto:AddToggle("AutoStats",{
@@ -357,6 +364,18 @@ do
     utilityOptions.JumpHeight=Movement:AddSlider("JumpHeight",{Text="Jump Height",Min=5,Max=150,Default=15,Increment=1,Suffix=" studs"})
     utilityOptions.Spin=Movement:AddToggle("Spin",{Text="Spin",Default=false})
     utilityOptions.SpinSpeed=Movement:AddSlider("SpinSpeed",{Text="Spin Speed",Min=0,Max=720,Default=180,Increment=5,Suffix="?/s"})
+
+    local Boat=Tabs.MiscPlayer:AddLeftSection("Boat","compass")
+    utilityOptions.BoatSpeed=Boat:AddToggle("BoatSpeedSpoofer",{
+        Text="Boat Speed",Default=false,
+        Tooltip="Overrides your boat's top speed while you are driving. Restores its normal speed when disabled or when you leave.",
+    })
+    utilityOptions.BoatSpeedValue=Boat:AddSlider("BoatSpeedValue",{
+        Text="Max Speed",Min=50,Max=150,Default=100,Increment=1,Suffix=" m/s",
+    })
+    utilityOptions.BoatStatus=Boat:AddReadout("BoatSpeedStatus",{
+        Text="Status",Default="Stopped",Save=false,Split=.25,
+    })
 
     local Coordinates=Tabs.MiscPlayer:AddLeftSection("Coordinates","navigation")
     Coordinates:AddButton({Id="CopyPosition",Text="Copy Position",Icon="save",Callback=function()
@@ -524,9 +543,19 @@ local function createWorldEffects(options)
 end
 
 local function createAutoStats(options)
-    local controller={dead=false,pending=nil,lastRequest=0,cursor=0}
+    local controller={dead=false,pending=nil,lastRequest=0,cursor=0,nextLimitAttempt=0}
     local rs=game:GetService("ReplicatedStorage")
+    local labels={}
+    for _,entry in ipairs(statDefinitions) do labels[entry.key]=entry.label end
+    local function finite(value)
+        return type(value)=="number" and value==value and math.abs(value)<math.huge
+    end
+    local function goalNumber(value)
+        local number=tonumber(value)
+        return finite(number) and math.max(0,math.floor(number)) or nil
+    end
     function controller:IsSelected(label)
+        if not label then return false end
         local selected=options.Selected.Value
         return type(selected)=="table" and (table.find(selected,label)~=nil or selected[label]==true)
             or selected==label
@@ -538,6 +567,84 @@ local function createAutoStats(options)
         local folder=rs:FindFirstChild("Stats"..me.Name)
         return folder and folder:FindFirstChild("Stats")
     end
+    function controller:Value(stats,key)
+        local entry=stats and stats:FindFirstChild(key)
+        local value=entry and entry:IsA("ValueBase") and tonumber(entry.Value)
+        return finite(value) and value or nil
+    end
+    function controller:Limits()
+        local modules=rs:FindFirstChild("Modules")
+        local module=modules and modules:FindFirstChild("Leveling")
+        if not module or not module:IsA("ModuleScript") then return end
+        if self.levelingModule~=module then
+            self.levelingModule=module;self.leveling=nil;self.nextLimitAttempt=0
+        end
+        if not self.leveling and not self.loadingLimits and os.clock()>=self.nextLimitAttempt then
+            self.loadingLimits=true
+            local ok,data=pcall(require,module)
+            self.loadingLimits=false;self.nextLimitAttempt=os.clock()+2
+            if self.dead then return end
+            if self.levelingModule==module and ok and type(data)=="table" then self.leveling=data end
+        end
+        local data=self.leveling
+        local level=data and tonumber(data.MaxLevel)
+        local perLevel=data and tonumber(data.pointsPerLvl)
+        if not finite(level) or not finite(perLevel) or level<1 or perLevel<=0
+            or level%1~=0 or perLevel%1~=0 or type(data.statValues)~="table" then return end
+        local budget=level*perLevel
+        if finite(budget) and budget>0 then return budget,level end
+    end
+    function controller:Allocated(stats,key)
+        local value=math.max(0,self:Value(stats,key) or 0)
+        local pending=self.pending
+        if pending and pending.stats==stats and pending.key==key then
+            value=math.max(value,pending.value+1)
+        end
+        return value
+    end
+    function controller:PlanCost(stats,except)
+        local total=0
+        for key in pairs(self.leveling.statValues) do
+            if key~=except then
+                local goal=options.Goals[key]
+                local target=goal and self:IsSelected(labels[key]) and goalNumber(goal.Value) or 0
+                total+=math.max(self:Allocated(stats,key),target or 0)
+            end
+        end
+        return total
+    end
+    function controller:NormalizeGoal(key,raw)
+        local value=goalNumber(raw)
+        if value==nil then value=goalNumber(options.Goals[key].Value) or 0 end
+        if self.normalizingGoals or self.applyingConfig then return tostring(value) end
+        local budget=self:Limits()
+        if budget then
+            local stats=self:Stats()
+            local ready=self:Value(stats,"Level")~=nil and self:Value(stats,"SkillPoints")~=nil
+            local room=ready and self:IsSelected(labels[key]) and budget-self:PlanCost(stats,key) or budget
+            value=math.min(value,math.max(0,room))
+        end
+        return tostring(value)
+    end
+    function controller:NormalizePlan(stats,budget)
+        local allocated=0
+        for key in pairs(self.leveling.statValues) do allocated+=self:Allocated(stats,key) end
+        local remaining=math.max(0,budget-allocated)
+        self.normalizingGoals=true
+        for _,entry in ipairs(statDefinitions) do
+            local goal=options.Goals[entry.key]
+            local desired=goalNumber(goal.Value) or 0
+            if self:IsSelected(entry.label) and desired>0 then
+                local current=self:Allocated(stats,entry.key)
+                desired=math.min(desired,current+remaining)
+                remaining-=math.max(0,desired-current)
+            else desired=math.min(desired,budget) end
+            local normalized=tostring(desired)
+            if goal.Value~=normalized then goal:SetValue(normalized,nil,true) end
+        end
+        self.normalizingGoals=false
+        return self:PlanCost(stats)
+    end
     function controller:SendUpgrade(key)
         local events=rs:FindFirstChild("Events")
         local remote=events and events:FindFirstChild("stats")
@@ -546,41 +653,25 @@ local function createAutoStats(options)
         return true
     end
     function controller:Update()
-        if self.dead then return end
+        if self.dead or self.applyingConfig then return end
         local stats=self:Stats()
-        local function value(key)
-            local entry=stats and stats:FindFirstChild(key)
-            return entry and entry:IsA("ValueBase") and tonumber(entry.Value)
-        end
-        options.Level:SetValue(value("Level") or "-")
-        local points=value("SkillPoints")
+        local points=self:Value(stats,"SkillPoints")
+        options.Level:SetValue(self:Value(stats,"Level") or "-")
         options.Points:SetValue(points or "-")
-        for _,entry in ipairs(statDefinitions) do options.Rows[entry.key]:SetValue(value(entry.key) or "-") end
-        local candidates,selected,configured,completed,remaining={},0,0,0,0
-        local invalid,unavailable
-        for index,entry in ipairs(statDefinitions) do
-            if self:IsSelected(entry.label) then
-                selected+=1
-                local goal=tonumber(options.Goals[entry.key].Value)
-                if not goal or goal~=goal or goal>1000000000 or goal<0 or goal%1~=0 then
-                    invalid=entry.label
-                elseif goal>0 then
-                    configured+=1
-                    local current=value(entry.key)
-                    if current==nil then unavailable=entry.label
-                    elseif current>=goal then completed+=1
-                    else
-                        remaining+=goal-current
-                        table.insert(candidates,{index=index,key=entry.key,label=entry.label,value=current,goal=goal})
-                    end
-                end
-            end
+        for _,entry in ipairs(statDefinitions) do
+            options.Rows[entry.key]:SetValue(self:Value(stats,entry.key) or "-")
         end
-        options.Progress:SetValue(configured>0 and ("%d/%d targets ? %d points left"):format(completed,configured,remaining)
-            or "Set stat targets")
-        -- Resolve the exact in-flight stat even if the selection or goal was edited.
+        local budget,maxLevel=self:Limits()
+        local ready=budget~=nil and self:Value(stats,"Level")~=nil and points~=nil
+        for _,goal in pairs(options.Goals) do
+            if goal.disabled~=not ready then goal:SetDisabled(not ready) end
+        end
+        options.MaxLevel:SetValue(maxLevel or "Reading game limit")
+        local planned=ready and self:NormalizePlan(stats,budget)
+        options.Budget:SetValue(planned and ("%d / %d"):format(planned,budget) or "Waiting for game data")
+        -- Keep a request reserved until that exact stat replicates back.
         if self.pending then
-            local current=value(self.pending.key)
+            local current=self:Value(stats,self.pending.key)
             if stats and stats~=self.pending.stats then
                 self.pending=nil;options.Enabled:SetValue(false);options.Status:SetValue("Stats changed; review build");return
             elseif current and current>self.pending.value then
@@ -595,34 +686,81 @@ local function createAutoStats(options)
                 return
             else options.Status:SetValue("Confirming upgrade");return end
         end
+        if not ready then
+            options.Progress:SetValue("Waiting for game data")
+            options.Status:SetValue(budget and "Waiting for stats" or "Reading game limit")
+            return
+        end
+        if planned>budget then
+            if options.Enabled.Value then options.Enabled:SetValue(false) end
+            options.Status:SetValue("Allocated points exceed game limit")
+            return
+        end
+        local candidates,selected,configured,completed,remaining={},0,0,0,0
+        local unavailable
+        for index,entry in ipairs(statDefinitions) do
+            if self:IsSelected(entry.label) then
+                selected+=1
+                local goal=goalNumber(options.Goals[entry.key].Value) or 0
+                if goal>0 then
+                    configured+=1
+                    local current=self:Value(stats,entry.key)
+                    if current==nil then unavailable=entry.label
+                    elseif current>=goal then completed+=1
+                    else
+                        remaining+=goal-current
+                        table.insert(candidates,{index=index,key=entry.key,label=entry.label,value=current,goal=goal})
+                    end
+                end
+            end
+        end
+        options.Progress:SetValue(configured>0 and ("%d/%d targets | %d points left"):format(completed,configured,remaining)
+            or "Set stat targets")
         if not options.Enabled.Value then
-            options.Status:SetValue(configured>0 and not invalid and not unavailable and #candidates==0 and "Build complete" or "Stopped")
+            options.Status:SetValue(configured>0 and not unavailable and #candidates==0 and "Build complete" or "Stopped")
             return
         end
         if selected==0 then options.Status:SetValue("Select stats");return end
-        if invalid then options.Status:SetValue("Invalid target: "..invalid);return end
         if configured==0 then options.Status:SetValue("Set stat targets");return end
-        if not stats or points==nil then options.Status:SetValue("Waiting for stats");return end
         if unavailable then options.Status:SetValue("Waiting for "..unavailable);return end
         if #candidates==0 then
-            options.Enabled:SetValue(false)
-            options.Status:SetValue("Build complete")
+            options.Enabled:SetValue(false);options.Status:SetValue("Build complete")
             Window:Notify("Auto stats","All selected stats reached their build targets.")
             return
         end
         if points<=0 then options.Status:SetValue("Waiting for points");return end
         if os.clock()-self.lastRequest<.5 then return end
+        -- Recheck before every send; saved profiles and late confirmations use the same budget.
+        if self:PlanCost(stats)>budget then options.Status:SetValue("Build exceeds game limit");return end
         local candidate=candidates[1]
         for _,entry in ipairs(candidates) do if entry.index>self.cursor then candidate=entry;break end end
         local ok,sent=pcall(self.SendUpgrade,self,candidate.key)
         if not ok or not sent then options.Status:SetValue("Upgrade unavailable");return end
         self.lastRequest=os.clock();self.cursor=candidate.index
         self.pending={key=candidate.key,value=candidate.value,stats=stats,time=self.lastRequest}
-        options.Status:SetValue(("%s  %d"):format(candidate.label,candidate.goal))
+        options.Status:SetValue(("%s -> %d"):format(candidate.label,candidate.goal))
+    end
+    for key,goal in pairs(options.Goals) do
+        local statKey=key
+        function goal:normalize(value) return controller:NormalizeGoal(statKey,value) end
+        goal:OnChanged(function() controller:Update() end)
+    end
+    -- Validate the complete saved build atomically, after all profile values have loaded.
+    local originalApply=Window.ApplyConfig
+    local applyConfig
+    if type(originalApply)=="function" then
+        applyConfig=function(window,data)
+            controller.applyingConfig=true
+            local result=table.pack(pcall(originalApply,window,data))
+            controller.applyingConfig=false
+            if not controller.dead then controller:Update() end
+            if not result[1] then error(result[2],0) end
+            return table.unpack(result,2,result.n)
+        end
+        Window.ApplyConfig=applyConfig
     end
     options.Enabled:OnChanged(function() controller:Update() end)
     options.Selected:OnChanged(function() controller:RefreshGoals();controller:Update() end)
-    for _,goal in pairs(options.Goals) do goal:OnChanged(function() controller:Update() end) end
     local elapsed=0
     controller.connection=run.Heartbeat:Connect(function(dt)
         elapsed+=dt
@@ -631,6 +769,7 @@ local function createAutoStats(options)
     function controller:Destroy()
         if self.dead then return end
         self.dead=true;self.connection:Disconnect();self.pending=nil
+        if applyConfig and Window.ApplyConfig==applyConfig then Window.ApplyConfig=originalApply end
     end
     controller:RefreshGoals();controller:Update()
     return controller
@@ -834,6 +973,81 @@ local function createPlayerUtilities(options)
     local function watch(signal,callback) table.insert(controller.connections,signal:Connect(callback)) end
     local function finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
     local function notify(text) if not controller.dead and not Window.dead then Window:Notify("Player",text) end end
+    function controller:StopBoat()
+        local state,original,character=self.boatState,self.boatOriginalMax,self.boatCharacter
+        overrides:Reset("BoatSpeed")
+        if state and not state.done and state.Driver==character and finite(original) then
+            state.Speed=math.clamp(tonumber(state.Speed) or 0,-original/2,original)
+        end
+        self.boatSeat,self.boatState,self.boatCharacter,self.boatOriginalMax=nil,nil,nil,nil
+    end
+    function controller:FindBoatController(seat,character)
+        local function matches(value)
+            return type(value)=="table" and rawget(value,"Seat")==seat
+                and rawget(value,"Driver")==character and not rawget(value,"done")
+                and finite(rawget(value,"MaxSpeed"))
+        end
+        if self.shipRegistry then
+            local state=rawget(self.shipRegistry,seat)
+            if matches(state) then return state end
+        end
+        local modules=game:GetService("ReplicatedStorage"):FindFirstChild("ShipModules")
+        local module=modules and modules:FindFirstChild("ShipManager")
+        if not module then return end
+        if not self.shipManager then
+            local ok,value=pcall(require,module)
+            if ok and type(value)=="table" then self.shipManager=value end
+        end
+        if self.shipManager and type(getupvalues)=="function" then
+            local ok,values=pcall(getupvalues,self.shipManager.SetUp)
+            if ok then for _,value in pairs(values) do
+                if type(value)=="table" then
+                    local state=rawget(value,seat)
+                    if matches(state) then self.shipRegistry=value;return state end
+                end
+            end end
+        end
+        if type(getgc)=="function" then
+            local ok,values=pcall(getgc,true)
+            if ok then for _,value in ipairs(values) do if matches(value) then return value end end end
+        end
+    end
+    function controller:UpdateBoat()
+        if self.dead then return end
+        if not options.BoatSpeed.Value then
+            self:StopBoat();options.BoatStatus:SetValue("Stopped");return
+        end
+        if options.Freecam.Value then
+            self:StopBoat();options.BoatStatus:SetValue("Paused in Freecam");return
+        end
+        local character=me.Character
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        local seat=humanoid and humanoid.Health>0 and humanoid.SeatPart
+        local ships=workspace:FindFirstChild("Ships")
+        local boat=seat and seat.Parent
+        local info=boat and boat:FindFirstChild("Info")
+        local owner=info and info:FindFirstChild("Owner")
+        if not seat or not seat:IsA("VehicleSeat") or seat.Occupant~=humanoid
+            or not ships or not seat:IsDescendantOf(ships)
+            or not owner or not owner:IsA("ObjectValue") or owner.Value~=me then
+            self:StopBoat();options.BoatStatus:SetValue("Enter your boat's driver seat");return
+        end
+        if self.boatSeat~=seat then self:StopBoat();self.boatSeat=seat;self.nextBoatScan=0 end
+        local state=self.boatState
+        if not state or state.done or state.Driver~=character or state.Seat~=seat then
+            if os.clock()<(self.nextBoatScan or 0) then return end
+            self.nextBoatScan=os.clock()+.5
+            state=self:FindBoatController(seat,character)
+            if not state then options.BoatStatus:SetValue("Waiting for boat controller");return end
+            self.boatState=state;self.boatCharacter=character;self.boatOriginalMax=state.MaxSpeed
+        end
+        local target=math.clamp(tonumber(options.BoatSpeedValue.Value) or 100,50,150)
+        overrides:Set("BoatSpeed",seat,"MaxSpeed",target)
+        overrides:Set("BoatSpeed",state,"MaxSpeed",target)
+        -- Keep the native controller in charge of steering, braking and water physics.
+        if seat.ThrottleFloat>0 then state.Speed=target end
+        options.BoatStatus:SetValue(("%s | %d m/s"):format(tostring(state.ShipType or "Active"),target))
+    end
     function controller:Character()
         local character=me.Character
         local root=character and character:FindFirstChild("HumanoidRootPart")
@@ -1260,6 +1474,7 @@ local function createPlayerUtilities(options)
         end
     end)
     watch(me.CharacterAdded,function()
+        controller:StopBoat()
         controller:StopFreecam()
         controller:CancelTween("Character changed");controller:StopFly();controller:RestoreSeats()
         overrides:Reset("Speed");overrides:Reset("Spin");overrides:Reset("ShiftLock")
@@ -1268,6 +1483,8 @@ local function createPlayerUtilities(options)
         if not enabled then controller:StopFly() end
         controller:UpdatePhysics(0)
     end)
+    options.BoatSpeed:OnChanged(function() controller:UpdateBoat() end)
+    options.BoatSpeedValue:OnChanged(function() controller:UpdateBoat() end)
     options.Speed:OnChanged(function() controller:UpdatePhysics(0) end)
     options.SpeedValue:OnChanged(function() controller:UpdatePhysics(0) end)
     options.AntiSit:OnChanged(function() controller:UpdatePhysics(0) end)
@@ -1297,6 +1514,7 @@ local function createPlayerUtilities(options)
         controller.afkSync=true;options.AntiAFK:SetValue(value);controller.afkSync=false
     end end)
     watch(run.PreSimulation,function(dt) controller:UpdatePhysics(dt) end)
+    watch(run.Heartbeat,function() controller:UpdateBoat() end)
     run:BindToRenderStep(renderKey,Enum.RenderPriority.Camera.Value+1,function(dt) controller:UpdateCamera(dt) end)
     function controller:Destroy()
         if self.dead then return end
@@ -1304,7 +1522,7 @@ local function createPlayerUtilities(options)
         run:UnbindFromRenderStep(renderKey)
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
         table.clear(self.connections)
-        self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
+        self:StopBoat();self:CancelTween();self:StopFly();self:StopFreecam();self:RestoreSeats()
         if self.activeTool then pcall(self.activeTool.Deactivate,self.activeTool);self.activeTool=nil end
         if self.rejoinTask then pcall(task.cancel,self.rejoinTask);self.rejoinTask=nil end
         if self.rejoinWatchdog then pcall(task.cancel,self.rejoinWatchdog);self.rejoinWatchdog=nil end
