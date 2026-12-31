@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/2baa615f10ea6e5b3f5e4abfcaa213f4955f5a91/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/2080b4694b5e7b601e50b1924c6df2ccaf3ad241/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -59,47 +59,9 @@ local Tabs = {
 Tabs.KaitunFarm = Tabs.Main:AddTab("Kaitun Farm", "kraken")
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
-Tabs.Entities = Tabs.Visuals:AddTab("Entities", "target")
-Tabs.World = Tabs.Visuals:AddTab("World", "compass")
+Tabs.Entities = Tabs.Visuals:AddTab("Entities", "gpo-monster")
+Tabs.World = Tabs.Visuals:AddTab("World", "gpo-world")
 Tabs.MiscPlayer = Tabs.Misc:AddTab("Player", "user")
-do
-    local icon = Tabs.World.icon
-    icon.ImageTransparency = 1
-    local ring = Instance.new("Frame")
-    ring.Name = "CompassRing"
-    ring.BackgroundTransparency = 1
-    ring.Position = UDim2.fromOffset(1, 1)
-    ring.Size = UDim2.new(1, -2, 1, -2)
-    ring.Parent = icon
-    local round = Instance.new("UICorner")
-    round.CornerRadius = UDim.new(1, 0)
-    round.Parent = ring
-    local outline = Instance.new("UIStroke")
-    outline.Thickness = 1.2
-    outline.Parent = ring
-    local points = { Vector2.new(11.5, 4.5), Vector2.new(9.5, 9.5),
-        Vector2.new(4.5, 11.5), Vector2.new(6.5, 6.5) }
-    local needle = {}
-    for i,from in ipairs(points) do
-        local to = points[i % #points + 1]
-        local delta = to - from
-        local segment = Instance.new("Frame")
-        segment.Name = "CompassNeedle"
-        segment.BorderSizePixel = 0
-        segment.AnchorPoint = Vector2.new(.5, .5)
-        segment.Position = UDim2.fromOffset((from.X + to.X) * .5, (from.Y + to.Y) * .5)
-        segment.Size = UDim2.fromOffset(delta.Magnitude, 1.1)
-        segment.Rotation = math.deg(math.atan2(delta.Y, delta.X))
-        segment.Parent = icon
-        table.insert(needle, segment)
-    end
-    local function paint()
-        outline.Color = icon.ImageColor3
-        for _,segment in ipairs(needle) do segment.BackgroundColor3 = icon.ImageColor3 end
-    end
-    Window:watch(icon:GetPropertyChangedSignal("ImageColor3"), paint)
-    paint()
-end
 Tabs.Visuals:SetFolded(true,true)
 Tabs.Misc:SetFolded(true,true)
 
