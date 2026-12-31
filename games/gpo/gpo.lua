@@ -93,17 +93,6 @@ do
         Text = "Target mob", Values = {}, AllowNull = true, Placeholder = "Select a mob...",
         Tooltip = "One entry per mob name. Targets stay listed after death or despawn.",
     })
-    local fists = Tabs.EntityFarm:AddLeftSection("Kill Aura", "crosshair")
-    entityFarmOptions.FistsAura = fists:AddToggle("EntityFarmFistsAura", {
-        Text = "Fists kill aura", Default = false, Save = false,
-        Tooltip = "Equips Melee and attacks nearby mobs. Uses the selected mob type, or all enemies when no mob is selected. Overrides Auto Equip while enabled.",
-    })
-    entityFarmOptions.AuraRange = fists:AddSlider("EntityFarmAuraRange", {
-        Text = "Attack range", Min = 1, Max = 5, Default = 5, Increment = .5, Suffix = " studs",
-    })
-    entityFarmOptions.AuraStatus = fists:AddReadout("EntityFarmAuraStatus", {
-        Text = "Status", Default = "Disabled", Save = false,
-    })
     local equip = Tabs.EntityFarm:AddRightSection("Auto Equip", "target")
     entityFarmOptions.Weapon = equip:AddDropdown("EntityFarmWeapon", {
         Text = "Weapon", Values = {}, AllowNull = true, Placeholder = "Select a weapon...",
@@ -112,6 +101,16 @@ do
     entityFarmOptions.AutoEquip = equip:AddToggle("EntityFarmAutoEquip", {
         Text = "Auto equip", Default = false, Save = false,
         Tooltip = "Keeps the selected weapon equipped, including after respawning.",
+    })
+    entityFarmOptions.FistsAura = equip:AddToggle("EntityFarmFistsAura", {
+        Text = "Fists kill aura", Default = false, Save = false,
+        Tooltip = "Equips Melee and attacks nearby mobs. Uses the selected mob type, or all enemies when no mob is selected. Overrides Auto Equip while enabled.",
+    })
+    entityFarmOptions.AuraRange = equip:AddSlider("EntityFarmAuraRange", {
+        Text = "Attack range", Min = 1, Max = 5, Default = 5, Increment = .5, Suffix = " studs",
+    })
+    entityFarmOptions.AuraStatus = equip:AddReadout("EntityFarmAuraStatus", {
+        Text = "Status", Default = "Disabled", Save = false,
     })
 end
 local espOptions = {}
@@ -2294,7 +2293,7 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
     local input = environment.Input or game:GetService("UserInputService")
     local replicated = game:GetService("ReplicatedStorage")
     local http = game:GetService("HttpService")
-    local aura = { dead = false, generation = 0, combo = 0, nextAttack = 0 }
+    local aura = { dead = false, generation = 0, nextAttack = 0 }
     local function status(value)
         if not aura.dead and options.AuraStatus and options.AuraStatus.Value ~= value then
             options.AuraStatus:SetValue(value)
@@ -2350,28 +2349,13 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
     end
     local function resolve(character)
         if environment.Resolve then return environment.Resolve(character) end
-        local pack = player:FindFirstChildOfClass("Backpack")
-        local module = pack and pack:FindFirstChild("InputCallbacks")
         local events = replicated:FindFirstChild("Events")
         local remote = events and events:FindFirstChild("CombatRegister")
         local animations = replicated:FindFirstChild("CombatAnimations")
         animations = animations and animations:FindFirstChild("Melee")
-        if not module or not remote or not remote:IsA("RemoteFunction") or not animations then return nil end
-        local handler = require(module)
-        if not handler.Utils or type(handler.Utils.getHitBox) ~= "function" then return nil end
-        local globals = getfenv(handler.Utils.getHitBox)._G
-        if handler.PunchCooldown or (globals and (globals.canuse == false or globals.canM1 == false
-            or globals.blocking == true or globals.midM1 == true)) then return { blocked = true } end
-        if globals and globals.check and globals.check:inspect(character) == false then return { blocked = true } end
-        local size, offset, cooldown = handler.Utils.getHitBox()
-        local reach = typeof(size) == "Vector3" and math.max(size.X, size.Z) * .5 or 4
-        if typeof(offset) == "CFrame" then reach += offset.Position.Magnitude end
-        return {
-            remote = remote, animations = animations, reach = math.min(5, reach),
-            cooldown = math.max(.25, tonumber(cooldown) or .25),
-            hitDelay = math.clamp(tonumber(globals and globals.m1HitDelay) or 0, 0, 1),
-            speed = tonumber(handler.Utils.getAnimSpeed()) or 1.75,
-        }
+        local dash = animations and animations:FindFirstChild("Dash")
+        if not remote or not remote:IsA("RemoteFunction") or not dash or not dash:IsA("Animation") then return nil end
+        return { remote = remote, animations = animations, reach = 5, cooldown = .35, hitDelay = 0 }
     end
     local function send(context, payload, swingId)
         if environment.Send then return environment.Send(context, payload, swingId) end
@@ -2399,37 +2383,37 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
                 local reach = math.min(radius, context.reach)
                 local targets = self:Targets(character, root, reach)
                 if #targets == 0 then status("Waiting for nearby mobs"); return end
-                if os.clock() - (self.lastSwing or 0) > 1 then self.combo = 0 end
-                self.combo = self.combo % 5 + 1
-                local combo = self.combo
-                local animationName = combo <= 3 and ("Punch" .. combo) or ("GroundPunch" .. combo)
-                local animation = context.animations:FindFirstChild(animationName)
+                local animation = context.animations:FindFirstChild("Dash")
                 if not animation then status("Attack unavailable"); return end
                 local swingId = http:GenerateGUID(true)
-                local direction = targets[1].part.Position - root.Position
-                local facing = direction.Magnitude > .01 and CFrame.lookAt(root.Position, targets[1].part.Position) or root.CFrame
                 self.lastSwing = os.clock()
-                self.nextAttack = self.lastSwing + context.cooldown + (combo == 5 and .15 or 0)
-                local animator = humanoid:FindFirstChildOfClass("Animator")
-                if animator and not environment.NoAnimation then
-                    local track = animator:LoadAnimation(animation)
-                    if self.track then self.track:Stop(.05); self.track:Destroy() end
-                    self.track = track
-                    track.Priority = Enum.AnimationPriority.Action
-                    track:Play(.05, 1.5, context.speed)
-                end
-                status("Attacking " .. targets[1].model.Name)
-                -- Same swing registration and batched target payload used by normal ground M1s.
-                send(context, { "swingsfx", "Melee", combo, "Ground", false, animation, context.speed, 1.5, facing }, swingId)
+                self.nextAttack = self.lastSwing + context.cooldown
+                status("Sending hit to " .. targets[1].model.Name)
+                -- Match the captured Dash swing exactly; never load or play a local animation.
+                send(context, { "swingsfx", "Melee", 1, "Ground", true, animation, 2, 1.5 }, swingId)
                 if not self:Active(token, character) then return end
                 local delay = context.cooldown * context.hitDelay
                 if delay > 0 then task.wait(delay) end
                 if not self:Active(token, character) or humanoid.Health <= 0 or melee.Parent ~= character then return end
                 targets = self:Targets(character, root, reach)
-                local parts = {}
-                for _, target in ipairs(targets) do table.insert(parts, target.part) end
+                local parts, healthBefore = {}, {}
+                for _, target in ipairs(targets) do
+                    table.insert(parts, target.part)
+                    local targetHumanoid = target.model:FindFirstChildOfClass("Humanoid")
+                    if targetHumanoid then healthBefore[targetHumanoid] = targetHumanoid.Health end
+                end
                 if #parts > 0 then
-                    send(context, { "damage", parts, "Melee", { combo, "Ground", "Melee" }, true, root.CFrame }, swingId)
+                    self.lastSwingId = swingId
+                    self.sentBatches = (self.sentBatches or 0) + 1
+                    send(context, { "damage", parts, "Melee", { 1, "Ground", "Melee" }, true, root.CFrame }, swingId)
+                    task.wait(.12)
+                    if not self:Active(token, character) then return end
+                    local confirmed = 0
+                    for targetHumanoid, health in pairs(healthBefore) do
+                        if targetHumanoid.Health < health then confirmed += 1 end
+                    end
+                    self.confirmedHits = (self.confirmedHits or 0) + confirmed
+                    status(confirmed > 0 and ("Damage confirmed: " .. targets[1].model.Name) or "Hit sent; damage unconfirmed")
                 end
             end)
             self.busy = false
@@ -2443,10 +2427,8 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
     function aura:Sync()
         if self.dead then return end
         self.generation += 1
-        self.combo = 0
         self.nextAttack = 0
         if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
-        if self.track then self.track:Stop(.05); self.track:Destroy(); self.track = nil end
         autoEquip:Sync()
         if options.FistsAura.Value then
             status("Waiting for nearby mobs")
@@ -2466,7 +2448,6 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
         self.dead = true
         self.generation += 1
         if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
-        if self.track then self.track:Stop(.05); self.track:Destroy(); self.track = nil end
     end
     aura:Sync()
     return aura
