@@ -1607,8 +1607,8 @@ local function navRow(page,ico)
     page.indicator=mark
     local x=nested and 20 or 10
     local gameIcon=nested and (ico=="gpo-monster" or ico=="gpo-world" or ico=="gpo-player" or ico=="gpo-movement")
-    local iconSize=gameIcon and 24 or (nested and 16 or 18)
-    page.icon=icon(w,f,ico,x+(gameIcon and -4 or 0),(34-iconSize)*.5,iconSize,muted)
+    local iconSize=gameIcon and 18 or (nested and 16 or 18)
+    page.icon=icon(w,f,ico,x+(gameIcon and -1 or 0),(34-iconSize)*.5,iconSize,muted)
     page.label=label(f,page.name,x+25,0,U(1,-x-(nested and 55 or 28),1,0),0,14,hex("A7A7A7"),"Medium")
     local button=hit(f,function()
         if nested then
