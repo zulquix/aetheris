@@ -50,16 +50,17 @@ local Window = Library:CreateWindow({
 local Tabs = {
     Home = Window:AddTab("Home", "house", "General"),
     Main = Window:AddTabGroup("Main", "layout-grid", "General"),
+    Misc = Window:AddTabGroup("Misc", "sliders-horizontal", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
-    Misc = Window:AddTabGroup("Misc", "wrench", "General"),
     Profiles = Window:AddTab("Profiles", "folder", "System"),
     Preferences = Window:AddTab("Preferences", "settings", "System"),
 }
 
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "user")
+Tabs.Entities = Tabs.Visuals:AddTab("Entities", "target")
 Tabs.World = Tabs.Visuals:AddTab("World", "compass")
-Tabs.MiscPlayer = Tabs.Misc:AddTab("Player", "person-standing")
+Tabs.MiscPlayer = Tabs.Misc:AddTab("Player", "user")
 do
     local icon = Tabs.World.icon
     icon.ImageTransparency = 1
@@ -150,6 +151,35 @@ do
     })
 end
 
+local entityOptions = {}
+do
+    local EntityESP = Tabs.Entities:AddLeftSection("Entity ESP", "user")
+    entityOptions.Enabled = EntityESP:AddToggle("EntityESP", { Text = "Enable ESP", Default = false })
+    entityOptions.Box = EntityESP:AddToggle("EntityESPBox", { Text = "Box", Default = true })
+    entityOptions.BoxStyle = EntityESP:AddDropdown("EntityESPBoxStyle", { Text = "Box style", Values = { "Corners", "Outline" }, Default = "Corners" })
+    entityOptions.Fill = EntityESP:AddToggle("EntityESPBoxFill", { Text = "Box fill", Default = false })
+    entityOptions.HealthBar = EntityESP:AddToggle("EntityESPHealthBar", { Text = "Health bar", Default = true })
+    entityOptions.HealthText = EntityESP:AddToggle("EntityESPHealthText", { Text = "Health text", Default = true })
+    entityOptions.Name = EntityESP:AddToggle("EntityESPName", { Text = "Name", Default = true })
+    entityOptions.Weapon = EntityESP:AddToggle("EntityESPWeapon", { Text = "Weapon", Default = true })
+    entityOptions.Distance = EntityESP:AddToggle("EntityESPDistance", { Text = "Distance", Default = true })
+    local Extras = Tabs.Entities:AddRightSection("ESP extras", "sliders-horizontal")
+    entityOptions.Tracers = Extras:AddToggle("EntityESPTracers", { Text = "Tracers", Default = false })
+    entityOptions.Chams = Extras:AddToggle("EntityESPChams", { Text = "Chams", Default = false })
+    entityOptions.Arrows = Extras:AddToggle("EntityESPOffscreenArrows", { Text = "Offscreen arrows", Default = false })
+    local Appearance = Tabs.Entities:AddRightSection("Appearance", "palette")
+    entityOptions.Color = Appearance:AddColorPicker("EntityESPColor", { Text = "ESP color", Default = Color3.new(1,1,1) })
+    entityOptions.FillOpacity = Appearance:AddSlider("EntityESPFillOpacity", {
+        Text = "Box fill opacity", Min = 0, Max = 70, Default = 7, Suffix = "%",
+    })
+    entityOptions.ChamsOpacity = Appearance:AddSlider("EntityESPChamsOpacity", {
+        Text = "Chams fill opacity", Min = 0, Max = 100, Default = 25, Suffix = "%",
+    })
+    entityOptions.Range = Appearance:AddSlider("EntityESPRange", {
+        Text = "Max distance", Min = 100, Max = 5000, Default = 2500, Suffix = " studs",
+    })
+end
+
 local chestOptions = {}
 do
     local Chests = Tabs.World:AddLeftSection("Peli chests", "rbxassetid://106616191863462")
@@ -236,24 +266,15 @@ local statDefinitions = {
 }
 local miscOptions, statOptions, worldOptions = {}, {Rows={}}, {}
 do
-    local Player = Tabs.MiscPlayer:AddLeftSection("Player", "person-standing")
+    local Player = Tabs.MiscPlayer:AddLeftSection("Player", "user")
     for _,entry in ipairs({
         {"WalkOnWater","Walk On Water"}, {"NoDashStamina","No Dash Stamina"},
         {"NoStun","No Stun"}, {"NoDashCooldown","No Dash Cooldown"},
-        {"NoAnimations","No Animations"}, {"NoVoid","No Void"},
+        {"NoVoid","No Void"},
     }) do
         miscOptions[entry[1]]=Player:AddToggle(entry[1], {Text=entry[2],Default=false})
     end
-    local Stats = Tabs.MiscPlayer:AddRightSection("Player stats", "chart-no-axes-column")
-    statOptions.Level=Stats:AddReadout("StatLevel",{Text="Level",Default="—",Save=false})
-    statOptions.Points=Stats:AddReadout("StatSkillPoints",{Text="Available points",Default="—",Save=false})
-    Stats:AddDivider()
-    for _,entry in ipairs(statDefinitions) do
-        statOptions.Rows[entry.key]=Stats:AddReadout("StatValue"..entry.key,{
-            Text=entry.label,Default="—",Split=.69,Save=false,
-        })
-    end
-    local Auto = Tabs.MiscPlayer:AddLeftSection("Auto stats", "circle-plus")
+    local Auto = Tabs.MiscPlayer:AddRightSection("Auto stats", "plus")
     local names={}
     for _,entry in ipairs(statDefinitions) do table.insert(names,entry.label) end
     statOptions.Selected=Auto:AddDropdown("AutoStatSelected",{
@@ -264,6 +285,15 @@ do
         Tooltip="Spends available skill points on the selected stat, one point at a time.",
     })
     statOptions.Status=Auto:AddReadout("AutoStatsStatus",{Text="Status",Default="Stopped",Save=false,Split=.28})
+    local Stats = Tabs.MiscPlayer:AddRightSection("Player stats", "chart-no-axes-column")
+    statOptions.Level=Stats:AddReadout("StatLevel",{Text="Level",Default="—",Save=false})
+    statOptions.Points=Stats:AddReadout("StatSkillPoints",{Text="Available points",Default="—",Save=false})
+    Stats:AddDivider()
+    for _,entry in ipairs(statDefinitions) do
+        statOptions.Rows[entry.key]=Stats:AddReadout("StatValue"..entry.key,{
+            Text=entry.label,Default="—",Split=.69,Save=false,
+        })
+    end
     local Effects=Tabs.World:AddLeftSection("World effects","sun")
     for _,entry in ipairs({
         {"Atmosphere","No Atmosphere","NoAtmosphere"}, {"Fog","No Fog","NoFog"},
@@ -565,21 +595,7 @@ local function createPlayerMisc(options)
     end
     function controller:BindCharacter(character)
         self.lastSafe=nil;self.character=character
-        self:RestoreStun();overrides:Reset("Animations")
-        if self.animationConnection then self.animationConnection:Disconnect();self.animationConnection=nil end
-        if self.characterConnection then self.characterConnection:Disconnect();self.characterConnection=nil end
-        if not character then return end
-        local function bindAnimator(object)
-            if object:IsA("Animator") and object:IsDescendantOf(character) then
-                if self.animationConnection then self.animationConnection:Disconnect() end
-                self.animator=object
-                self.animationConnection=object.AnimationPlayed:Connect(function(track)
-                    if not self.dead and options.NoAnimations.Value then track:Stop(0) end
-                end)
-            end
-        end
-        for _,object in ipairs(character:GetDescendants()) do if object:IsA("Animator") then bindAnimator(object);break end end
-        self.characterConnection=character.DescendantAdded:Connect(bindAnimator)
+        self:RestoreStun()
     end
     function controller:Update()
         if self.dead then return end
@@ -594,11 +610,6 @@ local function createPlayerMisc(options)
         if humanoid.WalkSpeed>1 then self.walkSpeed=humanoid.WalkSpeed end
         if humanoid.JumpPower>1 then self.jumpPower=humanoid.JumpPower end
         if options.NoStun.Value then self:SuppressStun(character,humanoid) else self:RestoreStun() end
-        if options.NoAnimations.Value then
-            local animate=character:FindFirstChild("Animate")
-            if animate and animate:IsA("LocalScript") then overrides:Set("Animations",animate,"Disabled",true) end
-            if self.animator then for _,track in ipairs(self.animator:GetPlayingAnimationTracks()) do track:Stop(0) end end
-        else overrides:Reset("Animations") end
         if options.WalkOnWater.Value then
             if not self.water then
                 local plane=Instance.new("Part")
@@ -641,8 +652,6 @@ local function createPlayerMisc(options)
         if self.dead then return end
         self.dead=true
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
-        if self.animationConnection then self.animationConnection:Disconnect() end
-        if self.characterConnection then self.characterConnection:Disconnect() end
         if self.water then self.water:Destroy();self.water=nil end
         self:RestoreStun();overrides:Destroy()
         if self.namecallOriginal then pcall(hookmetamethod,game,"__namecall",self.namecallOriginal);self.namecallOriginal=nil end
@@ -678,7 +687,7 @@ local function createPlayerESP(options,environment)
         gui.ResetOnSpawn=false;gui.DisplayOrder=Window.gui.DisplayOrder-2
         gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling;gui.Parent=Window.gui.Parent
     end
-    gui.Name="AetherisPlayerESP"
+    gui.Name=environment.Name or "AetherisPlayerESP"
     local highlights = Instance.new("Folder")
     highlights.Name = "AetherisESPHighlights"
     highlights.Parent = environment.HighlightParent or workspace
@@ -837,6 +846,11 @@ local function createPlayerESP(options,environment)
         local scale=1/math.sqrt((direction.X/rx)^2+(direction.Y/ry)^2)
         return viewport*.5+direction*scale,math.deg(math.atan2(direction.Y,direction.X))+90
     end
+    local function healthLabel(value)
+        if value==math.huge then return "∞" end
+        if value~=value then return "—" end
+        return string.format("%.0f",math.ceil(math.max(0,value)))
+    end
     local function healthColor(ratio)
         local red,yellow,green=Color3.fromRGB(239,86,91),Color3.fromRGB(240,196,81),Color3.fromRGB(112,222,150)
         return ratio<.5 and red:Lerp(yellow,ratio*2) or yellow:Lerp(green,(ratio-.5)*2)
@@ -874,7 +888,7 @@ local function createPlayerESP(options,environment)
         for _,other in ipairs(players:GetPlayers()) do
             local character=other.Character
             local humanoid=character and character:FindFirstChildOfClass("Humanoid")
-            local root=character and character:FindFirstChild("HumanoidRootPart")
+            local root=character and (environment.GetRoot and environment.GetRoot(character) or character:FindFirstChild("HumanoidRootPart"))
             local e=self.entries[other]
             local valid=eligible(other) and character and character.Parent and humanoid and humanoid.Health>0
                 and root and root:IsA("BasePart")
@@ -945,7 +959,10 @@ local function createPlayerESP(options,environment)
                         edge.segment.BackgroundColor3=tint
                     end
                 end
-                local ratio=math.clamp(humanoid.Health/math.max(1,humanoid.MaxHealth),0,1)
+                local currentHealth,maximumHealth=humanoid.Health,humanoid.MaxHealth
+                local ratio=currentHealth==math.huge and 1
+                    or (maximumHealth==math.huge and 0 or math.clamp(currentHealth/math.max(1,maximumHealth),0,1))
+                if ratio~=ratio then ratio=0 end
                 if e.healthValue==nil then
                     e.healthValue,e.trailValue,e.healthTarget=ratio,ratio,ratio;e.trailHold=0
                 end
@@ -973,7 +990,7 @@ local function createPlayerESP(options,environment)
                 e.healthGradient.Color=ColorSequence.new(health:Lerp(Color3.new(1,1,1),.18),health:Lerp(Color3.new(),.15))
                 for _,tick in ipairs(e.healthTicks) do tick.node.Position=U(1,1+inner*tick.fraction) end
                 e.healthCap.Position=U(barX-1,y+1+inner*(1-e.healthValue));e.healthCap.Size=U(7,1)
-                e.healthText.Text=string.format("%d / %d",math.ceil(humanoid.Health),math.ceil(humanoid.MaxHealth))
+                e.healthText.Text=healthLabel(currentHealth).." / "..healthLabel(maximumHealth)
                 e.healthText.TextColor3=Color3.fromRGB(235,235,235)
                 e.healthText.AnchorPoint=V(healthLeft and 1 or 0,.5)
                 local healthX=healthLeft and math.max(76,barX-4) or math.min(camera.ViewportSize.X-76,barX+9)
@@ -1035,6 +1052,154 @@ local function createPlayerESP(options,environment)
 end
 -- The preview uses the same ESP renderer with a viewport projection adapter.
 -- No preview objects, poses or health values are applied to the real character.
+
+local function createEntityRoster()
+    local roster={records={},connections={},rootConnections={},dead=false}
+    local removed={listeners={}}
+    function removed:Connect(callback)
+        local connection={Connected=true}
+        self.listeners[connection]=callback
+        local signal=self
+        function connection:Disconnect()
+            if not self.Connected then return end
+            self.Connected=false;signal.listeners[self]=nil
+        end
+        return connection
+    end
+    function removed:Fire(actor)
+        for connection,callback in pairs(self.listeners) do
+            if connection.Connected then callback(actor) end
+        end
+    end
+    function removed:Destroy()
+        local pending={}
+        for connection in pairs(self.listeners) do table.insert(pending,connection) end
+        for _,connection in ipairs(pending) do connection:Disconnect() end
+    end
+    roster.PlayerRemoving=removed
+    local function rootPart(model)
+        return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+            or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
+    end
+    roster.GetRoot=rootPart
+    local function remove(model)
+        local actor=roster.records[model]
+        if actor then roster.records[model]=nil;removed:Fire(actor) end
+    end
+    local function track(model)
+        if roster.dead or not roster.root or not model:IsA("Model") or not model:IsDescendantOf(roster.root) then return end
+        if players:GetPlayerFromCharacter(model) then return end
+        local humanoid=model:FindFirstChildOfClass("Humanoid")
+        if not humanoid then return end
+        local actor=roster.records[model]
+        if not actor then actor={Character=model};roster.records[model]=actor end
+        actor.Name=model.Name
+        actor.DisplayName=humanoid.DisplayName~="" and humanoid.DisplayName or model.Name
+    end
+    function roster:GetPlayers()
+        local result={}
+        for model,actor in pairs(self.records) do
+            if not self.root or not model:IsDescendantOf(self.root) or players:GetPlayerFromCharacter(model) then
+                remove(model)
+            else
+                local humanoid=model:FindFirstChildOfClass("Humanoid")
+                if humanoid then
+                    actor.Name=model.Name
+                    actor.DisplayName=humanoid.DisplayName~="" and humanoid.DisplayName or model.Name
+                    table.insert(result,actor)
+                else remove(model) end
+            end
+        end
+        return result
+    end
+    function roster:Bind(root)
+        for _,connection in ipairs(self.rootConnections) do connection:Disconnect() end
+        table.clear(self.rootConnections)
+        local models={}
+        for model in pairs(self.records) do table.insert(models,model) end
+        for _,model in ipairs(models) do remove(model) end
+        self.root=root
+        if not root then return end
+        local function added(object)
+            local model=object
+            while model and model~=root do
+                if model:IsA("Model") then track(model) end
+                model=model.Parent
+            end
+        end
+        table.insert(self.rootConnections,root.DescendantAdded:Connect(added))
+        table.insert(self.rootConnections,root.DescendantRemoving:Connect(function(object)
+            if self.records[object] then remove(object)
+            elseif object:IsA("Humanoid") and self.records[object.Parent] then remove(object.Parent) end
+        end))
+        for _,object in ipairs(root:GetDescendants()) do
+            if object:IsA("Humanoid") and object.Parent:IsA("Model") then track(object.Parent) end
+        end
+    end
+    function roster:Weapon(model)
+        if not model then return "Unarmed" end
+        local tool=model:FindFirstChildOfClass("Tool")
+        if tool then return tool.Name end
+        local name=model:GetAttribute("Weapon")
+        if type(name)=="string" and name~="" then return name end
+        local value=model:FindFirstChild("Weapon")
+        if value and value:IsA("StringValue") and value.Value~="" then return value.Value end
+        if value and value:IsA("ObjectValue") and value.Value then return value.Value.Name end
+        return "Unarmed"
+    end
+    function roster:CreatePreviewModel()
+        local selected,score
+        local localRoot=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+        for _,actor in ipairs(self:GetPlayers()) do
+            local model=actor.Character
+            local humanoid=model:FindFirstChildOfClass("Humanoid")
+            local root=rootPart(model)
+            if root and model:FindFirstChild("Head") and humanoid and humanoid.Health>0 then
+                local distance=localRoot and (localRoot.Position-root.Position).Magnitude or 0
+                local value=(model.Name:lower():find("bandit") and -100000 or 0)+distance
+                if not score or value<score then selected=model;score=value end
+            end
+        end
+        if selected then
+            local archivable=selected.Archivable
+            selected.Archivable=true
+            local ok,clone=pcall(selected.Clone,selected)
+            selected.Archivable=archivable
+            if ok and clone then
+                if not clone:FindFirstChild("HumanoidRootPart") then
+                    local root=rootPart(clone)
+                    if root then root.Name="HumanoidRootPart" end
+                end
+                self.previewSource=selected
+                return clone
+            end
+        end
+        self.previewSource=nil
+        local description=Instance.new("HumanoidDescription")
+        local ok,model=pcall(players.CreateHumanoidModelFromDescriptionAsync,players,description,Enum.HumanoidRigType.R6)
+        description:Destroy()
+        if not ok then error(model) end
+        model.Name="NPC"
+        return model
+    end
+    function roster:Destroy()
+        if self.dead then return end
+        self.dead=true
+        for _,connection in ipairs(self.connections) do connection:Disconnect() end
+        for _,connection in ipairs(self.rootConnections) do connection:Disconnect() end
+        table.clear(self.connections);table.clear(self.rootConnections);table.clear(self.records)
+        self.previewSource=nil;removed:Destroy()
+    end
+    table.insert(roster.connections,workspace.ChildAdded:Connect(function(object)
+        if object.Name=="NPCs" then roster:Bind(object) end
+    end))
+    table.insert(roster.connections,workspace.ChildRemoved:Connect(function(object)
+        if object==roster.root then roster:Bind(workspace:FindFirstChild("NPCs")) end
+    end))
+    roster:Bind(workspace:FindFirstChild("NPCs"))
+    return roster
+end
+
 local function createESPPreview(window,page,options,environment)
     environment=environment or {}
     local preview={dead=false,events={},generation=0,yaw=-.24,targetYaw=-.24,
@@ -1063,7 +1228,7 @@ local function createESPPreview(window,page,options,environment)
         table.insert(preview.events,connection)
         return connection
     end
-    local panel=make("CanvasGroup",nil,{Name="ESPPreview",BackgroundColor3=Color3.fromRGB(4,4,4),
+    local panel=make("CanvasGroup",nil,{Name=environment.PanelName or "ESPPreview",BackgroundColor3=Color3.fromRGB(4,4,4),
         BorderSizePixel=0,Size=UDim2.new(0,300,1,0),Active=true})
     preview.Panel=panel
     round(panel,14)
@@ -1077,10 +1242,10 @@ local function createESPPreview(window,page,options,environment)
     round(tile,7);outline(tile,Color3.fromRGB(60,60,60),.4)
     local eye=window:CreateIcon(tile,"eye",21,Color3.fromRGB(227,227,227))
     eye.Position=U(4,4)
-    local title=text(header,"Title","ESP Preview",16)
+    local title=text(header,"Title",environment.Title or "ESP Preview",16)
     title.FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json",Enum.FontWeight.SemiBold)
     title.TextXAlignment=Enum.TextXAlignment.Left;title.Position=U(56,12);title.Size=UDim2.new(1,-104,0,22)
-    local subtitle=text(header,"Subtitle","Your avatar  ·  R6",10,Color3.fromRGB(130,130,130))
+    local subtitle=text(header,"Subtitle",environment.Subtitle or "Your avatar  ·  R6",10,Color3.fromRGB(130,130,130))
     subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.Position=U(57,34);subtitle.Size=UDim2.new(1,-100,0,14)
     local reset=make("TextButton",header,{Name="Reset",Text="",TextSize=25,
         FontFace=Font.new("rbxasset://fonts/families/BuilderSans.json"),TextColor3=Color3.fromRGB(203,203,203),
@@ -1254,7 +1419,7 @@ local function createESPPreview(window,page,options,environment)
         BorderSizePixel=0,Size=UDim2.fromScale(1,1),ZIndex=4})
     local capture=make("TextButton",stage,{Name="OrbitInput",Text="",BackgroundTransparency=1,
         Size=UDim2.fromScale(1,1),AutoButtonColor=false,Selectable=false,ZIndex=8,Active=true})
-    local status=text(stage,"Status","Loading your avatar…",12,Color3.fromRGB(165,165,165))
+    local status=text(stage,"Status",environment.EntityPreview and "Loading NPC preview…" or "Loading your avatar…",12,Color3.fromRGB(165,165,165))
     status.Position=UDim2.fromScale(0,.46);status.Size=UDim2.new(1,0,0,34);status.ZIndex=9
     local footer=make("Frame",panel,{Name="Footer",BackgroundTransparency=1,
         Position=UDim2.new(0,14,1,-43),Size=UDim2.new(1,-28,0,30)})
@@ -1264,7 +1429,7 @@ local function createESPPreview(window,page,options,environment)
     stateLabel.Position=U(0,16);stateLabel.Size=UDim2.new(1,0,0,14)
     preview.StateLabel=stateLabel
     local playerRemoving=Instance.new("BindableEvent")
-    local actor={Name=me.Name,DisplayName=me.DisplayName}
+    local actor={Name=environment.EntityPreview and "NPC" or me.Name,DisplayName=environment.EntityPreview and "NPC" or me.DisplayName}
     local observer={}
     local observerRoot={Position=Vector3.zero}
     observer.Character={FindFirstChild=function(_,name) return name=="HumanoidRootPart" and observerRoot or nil end}
@@ -1327,6 +1492,7 @@ local function createESPPreview(window,page,options,environment)
     end
     local renderer=createPlayerESP(options,{Window=window,Players=roster,LocalPlayer=observer,
         GetWeaponName=function()
+            if environment.GetWeaponName then return environment.GetWeaponName() end
             local character=me.Character
             local tool=character and character:FindFirstChildOfClass("Tool")
             return tool and tool.Name or "Unarmed"
@@ -1353,7 +1519,7 @@ local function createESPPreview(window,page,options,environment)
     function preview:LoadAvatar()
         self.generation+=1
         local generation=self.generation
-        status.Visible=true;status.Text="Loading your avatar…"
+        status.Visible=true;status.Text=environment.EntityPreview and "Loading NPC preview…" or "Loading your avatar…"
         task.spawn(function()
             local description
             local ok,model=pcall(function()
@@ -1367,7 +1533,7 @@ local function createESPPreview(window,page,options,environment)
             if self.dead or generation~=self.generation then if ok and model then model:Destroy() end return end
             if not ok or not model or not model:FindFirstChild("HumanoidRootPart") then
                 if ok and model then model:Destroy() end
-                status.Text="Avatar unavailable\nUse reset to retry";status.Visible=true
+                status.Text=(environment.EntityPreview and "NPC preview unavailable" or "Avatar unavailable").."\nUse reset to retry";status.Visible=true
                 warn("Aetheris ESP preview: avatar could not be loaded.",model)
                 return
             end
@@ -1376,7 +1542,8 @@ local function createESPPreview(window,page,options,environment)
             if self.model then self.model:Destroy() end
             if self.rim then self.rim:Destroy() end
             if self.fill then self.fill:Destroy() end
-            model.Name="LocalPlayerR6"
+            if environment.EntityPreview then actor.Name=model.Name;actor.DisplayName=model.Name end
+            model.Name=environment.EntityPreview and "NPCPreviewModel" or "LocalPlayerR6"
             model:PivotTo(CFrame.identity)
             model.Parent=world
             self.model=model;actor.Character=model
@@ -1444,7 +1611,9 @@ local function createESPPreview(window,page,options,environment)
             local root=self.model.HumanoidRootPart
             observerRoot.Position=root.Position+Vector3.new(0,0,self.distance)
             local humanoid=self.model:FindFirstChildOfClass("Humanoid")
-            local realHumanoid=me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+            local realHumanoid=environment.GetSourceHumanoid and environment.GetSourceHumanoid()
+                or (not environment.EntityPreview and me.Character and me.Character:FindFirstChildOfClass("Humanoid"))
+            if environment.EntityPreview and realHumanoid and realHumanoid.Health<=0 then realHumanoid=nil end
             humanoid.MaxHealth=realHumanoid and realHumanoid.MaxHealth or 100
             humanoid.Health=self.healthRatio and humanoid.MaxHealth*self.healthRatio or (realHumanoid and realHumanoid.Health or humanoid.MaxHealth)
             renderer:Update(dt)
@@ -2719,6 +2888,26 @@ Window.AutoStats=autoStats
 
 local espPreview = createESPPreview(Window,Tabs.Player,espOptions)
 local espRenderer = createPlayerESP(espOptions)
+local entityRoster=createEntityRoster()
+local entityRenderer=createPlayerESP(entityOptions,{
+    Name="AetherisEntityESP",Players=entityRoster,GetRoot=entityRoster.GetRoot,
+    GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
+})
+local entityPreview=createESPPreview(Window,Tabs.Entities,entityOptions,{
+    EntityPreview=true,PanelName="EntityESPPreview",Title="Entity ESP Preview",Subtitle="NPC  ·  Live model",
+    AvatarFactory=function() return entityRoster:CreatePreviewModel() end,
+    GetWeaponName=function() return entityRoster:Weapon(entityRoster.previewSource) end,
+    GetSourceHumanoid=function()
+        local model=entityRoster.previewSource
+        return model and model:FindFirstChildOfClass("Humanoid")
+    end,
+})
+Window.EntityESP=entityRenderer
+Window.EntityESPPreview=entityPreview
+Window.EntityRoster=entityRoster
+entityOptions.Enabled:OnChanged(function(enabled) if not enabled then entityRenderer:Clear() end end)
+entityOptions.Chams:OnChanged(function(enabled) if not enabled then entityRenderer:ClearHighlights() end end)
+
 local chestRenderer = createPeliChestESP(chestOptions)
 Window.PeliChestESP = chestRenderer
 local peliFarm = createPeliFarm(farmOptions, chestRenderer)
@@ -2734,6 +2923,8 @@ local step = "AetherisGPO_" .. game:GetService("HttpService"):GenerateGUID(false
 run:BindToRenderStep(step,Enum.RenderPriority.Last.Value,function(dt)
     espPreview:Update(dt)
     espRenderer:Update(dt)
+    entityRenderer:Update(dt)
+    entityPreview:Update(dt)
     chestRenderer:Update()
     islandRenderer:Update()
 end)
@@ -2744,6 +2935,9 @@ Window.gui.Destroying:Once(function()
     autoStats:Destroy()
     espPreview:Destroy()
     espRenderer:Destroy()
+    entityRenderer:Destroy()
+    entityPreview:Destroy()
+    entityRoster:Destroy()
     peliFarm:Destroy()
     chestRenderer:Destroy()
     islandRenderer:Destroy()
