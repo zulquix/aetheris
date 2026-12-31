@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/69bf19b3f38ff4acea7ccb3433aa30f78313db51/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/ccba7ff65e2aed099293a8d23c0a7bb65ecc2f93/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -48,15 +48,16 @@ local Window = Library:CreateWindow({
 })
 
 local Tabs = {
-    Home = Window:AddTab("Home", "aetheris-home", "General"),
+    Home = Window:AddTab("Home", "birdhouse", "General"),
     Main = Window:AddTabGroup("Main", "layout-grid", "General"),
     Misc = Window:AddTabGroup("Misc", "sliders-horizontal", "General"),
     Visuals = Window:AddTabGroup("Visuals", "eye", "General"),
-    Profiles = Window:AddTab("Profiles", "aetheris-profiles", "System"),
-    Preferences = Window:AddTab("Preferences", "aetheris-preferences", "System"),
+    Profiles = Window:AddTab("Profiles", "user-pen", "System"),
+    Preferences = Window:AddTab("Preferences", "user-cog", "System"),
 }
 
 Tabs.KaitunFarm = Tabs.Main:AddTab("Kaitun Farm", "kraken")
+Tabs.EntityFarm = Tabs.Main:AddTab("Entity Farm", "entity-farm")
 Tabs.PeliFarm = Tabs.Main:AddTab("Peli Farm", "rbxassetid://106616191863462")
 Tabs.Player = Tabs.Visuals:AddTab("Player", "gpo-player")
 Tabs.Entities = Tabs.Visuals:AddTab("Entities", "gpo-monster")
