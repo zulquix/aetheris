@@ -141,6 +141,61 @@ local Tabs = {
 
 Tabs.Shooting = Tabs.Main:AddTab("Shooting", "crosshair")
 
+local ShootingOptions = {}
+local Shooting = Tabs.Shooting:AddLeftSection("Shooting", "crosshair")
+Shooting:AddLabel("Settings only - no gameplay integration")
+
+ShootingOptions.AutoGreen = Shooting:AddToggle("AutoGreen", {
+    Text = "Auto Green",
+    Default = false,
+})
+ShootingOptions.AutoShoot = Shooting:AddToggle("AutoShoot", {
+    Text = "Auto Shoot",
+    Default = false,
+})
+ShootingOptions.AutoShootWhenOpen = Shooting:AddToggle("AutoShootWhenOpen", {
+    Text = "Auto Shoot When Open",
+    Default = false,
+})
+ShootingOptions.InstantShot = Shooting:AddToggle("InstantShot", {
+    Text = "Instant Shot",
+    Default = false,
+})
+ShootingOptions.AntiContest = Shooting:AddToggle("AntiContest", {
+    Text = "Anti Contest",
+    Default = false,
+})
+
+local Finishing = Tabs.Shooting:AddLeftSection("Finishing", "target")
+ShootingOptions.AutoLayup = Finishing:AddToggle("AutoLayup", {
+    Text = "Auto Layup",
+    Default = false,
+})
+ShootingOptions.DunkAssist = Finishing:AddToggle("DunkAssist", {
+    Text = "Dunk Assist",
+    Default = false,
+})
+
+local Timing = Tabs.Shooting:AddRightSection("Timing", "clock")
+ShootingOptions.AutomaticPingCalibration = Timing:AddToggle("AutomaticPingCalibration", {
+    Text = "Automatic Ping Calibration",
+    Default = false,
+})
+ShootingOptions.CustomReleaseTiming = Timing:AddToggle("CustomReleaseTiming", {
+    Text = "Custom Release Timing",
+    Default = false,
+})
+ShootingOptions.ReleaseOffset = Timing:AddSlider("ReleaseOffset", {
+    Text = "Release offset",
+    Min = -250,
+    Max = 250,
+    Default = 0,
+    Increment = 1,
+    Suffix = " ms",
+})
+
+Window.ShootingOptions = ShootingOptions
+
 Tabs.Home:BuildHome()
 buildSystemTabs(Tabs)
 Window:LoadAutoloadConfig()
