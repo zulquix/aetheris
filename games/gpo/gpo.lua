@@ -683,6 +683,7 @@ local statDefinitions = {
     { key="SwordMastery", label="Sword Mastery" },
 }
 local miscOptions, statOptions, worldOptions = {}, {Rows={},Goals={}}, {}
+local travel={}
 do
     local Player = Tabs.MiscPlayer:AddLeftSection("Player", "user")
     for _,entry in ipairs({
@@ -692,6 +693,12 @@ do
     }) do
         miscOptions[entry[1]]=Player:AddToggle(entry[1], {Text=entry[2],Default=false})
     end
+    local Travel=Tabs.MiscPlayer:AddLeftSection("Island Tween","navigation")
+    travel.Selected=Travel:AddDropdown("IslandTweenDestination",{
+        Text="Island",Values=readIslandDestinations(),AllowNull=true,Placeholder="Select an island",
+    })
+    travel.Enabled=Travel:AddToggle("IslandTweenEnabled",{Text="Island Tween",Default=false,Save=false})
+    travel.Status=Travel:AddReadout("IslandTweenStatus",{Text="Route",Default="Stopped",Save=false})
     local Auto = Tabs.MiscPlayer:AddRightSection("Auto stats", "plus")
     local names={}
     for _,entry in ipairs(statDefinitions) do table.insert(names,entry.label) end
@@ -1324,6 +1331,97 @@ local function createPlayerMisc(options)
         self.lastSafe=nil;self.character=character
         self:RestoreStun()
     end
+    local function horizontal(v)
+        return Vector3.new(v.X,0,v.Z)
+    end
+    local function chooseLeg(origin,delta,params,side,detour)
+        local length=math.min(delta.Magnitude,32)
+        local forward=delta.Unit
+        local best,score,turn=nil,-math.huge,side
+        local angles=detour and {75,100,50,125,-75,-100,-50,-125} or {0,25,-25,50,-50,75,-75,100,-100,125,-125}
+        for _,angle in ipairs(angles) do
+            local direction=CFrame.Angles(0,math.rad(angle*side),0)*forward
+            local hit=workspace:Blockcast(CFrame.new(origin),Vector3.new(3.5,3.4,3.5),direction*length,params)
+            local clear=hit and math.max(0,hit.Distance-1) or length
+            if angle==0 and not hit then return origin+direction*length,side end
+            local value=clear*(1+direction:Dot(forward))-(angle<0 and 4 or 0)
+            if clear>=6 and value>score then
+                best=origin+direction*math.min(14,clear)
+                score=value
+                turn=angle<0 and -side or side
+            end
+        end
+        return best,turn
+    end
+    function controller:StopTravel(message)
+        local route=self.route
+        self.route=nil
+        if route and route.humanoid.Parent then route.humanoid:Move(Vector3.zero) end
+        if not self.dead then
+            if travel.Enabled.Value then travel.Enabled:SetValue(false) end
+            travel.Status:SetValue(message)
+        end
+    end
+    function controller:TravelStep()
+        if self.dead then return end
+        if not travel.Enabled.Value then
+            if self.route then self:StopTravel("Stopped") end
+            return
+        end
+        local character=me.Character
+        local root=character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        local route=self.route
+        if not root or not humanoid or humanoid.Health<=0 or humanoid.Sit
+            or (route and (root~=route.root or humanoid~=route.humanoid)) then
+            return self:StopTravel("Character unavailable")
+        end
+        if utilityOptions.Freecam.Value or utilityOptions.Fly.Value or (playerUtilities and playerUtilities.tween)
+            or farmOptions.Enabled.Value or entityFarmOptions.Running.Value then
+            return self:StopTravel("Movement busy")
+        end
+        local name=travel.Selected.Value
+        local goal=Window.IslandESP and Window.IslandESP.destinations and Window.IslandESP.destinations[name]
+        if not goal or not (goal.Magnitude<math.huge) then return self:StopTravel("Select an island") end
+        local now=os.clock()
+        local origin=root.Position
+        local delta=horizontal(goal-origin)
+        local distance=delta.Magnitude
+        if distance<=12 then return self:StopTravel("Arrived") end
+        if not route or route.name~=name then
+            local params=RaycastParams.new()
+            params.FilterType=Enum.RaycastFilterType.Exclude
+            params.RespectCanCollide=true
+            params.IgnoreWater=true
+            route={name=name,root=root,humanoid=humanoid,params=params,side=1,best=distance,
+                progress=now,check=now,position=origin,stalls=0,nextPlan=0}
+            self.route=route
+        end
+        if distance<route.best-2 then route.best=distance;route.progress=now end
+        if now-route.progress>25 then return self:StopTravel("No progress") end
+        if now-route.check>=1.5 then
+            if horizontal(origin-route.position).Magnitude<2 then
+                route.stalls=route.stalls+1
+                if route.stalls>=3 then return self:StopTravel("Blocked") end
+                route.side=-route.side
+                route.detourUntil=now+.7
+                route.nextPlan=0
+            else route.stalls=0 end
+            route.check=now;route.position=origin
+        end
+        if now>=route.nextPlan or horizontal(route.finish-origin).Magnitude<2 then
+            route.params.FilterDescendantsInstances={character,self.water or character}
+            route.finish,route.side=chooseLeg(origin,delta,route.params,route.side,now<(route.detourUntil or 0))
+            if not route.finish then return self:StopTravel("No clear route") end
+            route.start=origin;route.started=now;route.nextPlan=now+.35
+            route.length=(route.finish-origin).Magnitude
+            travel.Status:SetValue(("%d studs"):format(math.ceil(distance)))
+        end
+        local alpha=math.min(1,(4+(now-route.started)*humanoid.WalkSpeed)/route.length)
+        local offset=horizontal(route.start:Lerp(route.finish,alpha)-origin)
+        if offset.Magnitude<.5 then route.nextPlan=0;return end
+        humanoid:Move(offset.Unit,false)
+    end
     function controller:Update()
         if self.dead then return end
         local character=me.Character
@@ -1337,7 +1435,7 @@ local function createPlayerMisc(options)
         if humanoid.WalkSpeed>1 then self.walkSpeed=humanoid.WalkSpeed end
         if humanoid.JumpPower>1 then self.jumpPower=humanoid.JumpPower end
         if options.NoStun.Value then self:SuppressStun(character,humanoid) else self:RestoreStun() end
-        if options.WalkOnWater.Value then
+        if options.WalkOnWater.Value or self.route then
             if not self.water then
                 local plane=Instance.new("Part")
                 plane.Name="AetherisWaterWalk";plane.Size=Vector3.new(18,.5,18)
@@ -1371,6 +1469,10 @@ local function createPlayerMisc(options)
     controller:BindCharacter(me.Character)
     local elapsed=0
     table.insert(controller.connections,run.PreSimulation:Connect(function(dt)
+        if travel.Enabled.Value or controller.route then
+            local ok,err=pcall(controller.TravelStep,controller)
+            if not ok then controller:StopTravel("Route error");warn(err) end
+        end
         controller:Update()
         elapsed+=dt
         if elapsed>=1 then elapsed=0;controller:EnsureHooks() end
@@ -1378,6 +1480,7 @@ local function createPlayerMisc(options)
     function controller:Destroy()
         if self.dead then return end
         self.dead=true
+        self:StopTravel("Stopped")
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
         if self.water then self.water:Destroy();self.water=nil end
         self:RestoreStun();overrides:Destroy()
@@ -4556,6 +4659,7 @@ local function createIslandESP(options)
             end
         end
         if changed then options.Selected:SetItems(names, options.Selected.Value, true) end
+        if changed then travel.Selected:SetItems(names,travel.Selected.Value,true) end
         self.nextRefresh = os.clock() + 1
     end
     function renderer:Update()
