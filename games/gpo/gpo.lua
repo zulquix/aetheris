@@ -3,7 +3,7 @@ local GPO_LOBBY_PLACE_ID = 1730877806
 assert(game.PlaceId == GPO_WORLD_PLACE_ID or game.PlaceId == GPO_LOBBY_PLACE_ID,
     "Aetheris GPO: join the GPO lobby or game world before running this script.")
 
-local url = "https://raw.githubusercontent.com/zulquix/aetheris/ccba7ff65e2aed099293a8d23c0a7bb65ecc2f93/Library.lua"
+local url = "https://raw.githubusercontent.com/zulquix/aetheris/ed45c818c87201ba309c1369e0f6668d46c90d01/Library.lua"
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
@@ -44,8 +44,112 @@ local Window = Library:CreateWindow({
     KeybindTray = true,
     GameName = "GPO",
     SingletonId = "AetherisGPO",
-    ConfigFolder = "Aetheris/GPOConfigs",
+    ConfigFolder = game.PlaceId == GPO_LOBBY_PLACE_ID and "Aetheris/GPOLobbyConfigs" or "Aetheris/GPOConfigs",
 })
+
+local function buildSystemTabs(Tabs)
+    local Menu = Tabs.Preferences:AddLeftSection("Menu", "layout-grid")
+
+    Menu:AddToggle("Notifications", {
+        Text = "Notifications",
+        Default = true,
+        Callback = function(enabled)
+            Window:SetNotifications(enabled)
+        end,
+    })
+
+    Menu:AddDropdown("WindowSize", {
+        Text = "Menu size",
+        Values = { "Compact", "Default", "Large" },
+        Default = "Default",
+        Callback = function(size) Window:SetSizePreset(size) end,
+    })
+
+    Menu:AddKeybind("MinimizeKey", {
+        Text = "Minimize menu",
+        Default = Enum.KeyCode.F6,
+        Mode = "Hold",
+        Changed = function(active)
+            if active then Window:Minimize() end
+        end,
+    })
+
+    local Appearance = Tabs.Preferences:AddLeftSection("Appearance", "palette")
+
+    local Theme = Appearance:AddDropdown("Preset", {
+        Text = "Theme",
+        Values = { "Aetheris", "Silver", "Graphite", "Iris", "Rose", "Glacier" },
+        Default = "Aetheris",
+        Save = false,
+    })
+
+    local Accent = Appearance:AddColorPicker("Accent", {
+        Text = "Accent color",
+        Default = Window.Accent,
+        Callback = function(color) Window:SetAccent(color) end,
+    })
+
+    Theme:OnChanged(function(name)
+        Accent:SetValue(Color3.fromHex(Library.Themes[name]))
+    end)
+
+    local Overlays = Tabs.Preferences:AddRightSection("Overlays", "list")
+
+    Overlays:AddToggle("Watermark", {
+        Text = "Watermark",
+        Default = true,
+        Callback = function(enabled) Window:ShowWatermark(enabled) end,
+    })
+
+    Overlays:AddToggle("Overlay", {
+        Text = "Keybind tray",
+        Default = true,
+        Callback = function(enabled) Window:ShowKeybinds(enabled) end,
+    })
+
+    local Background = Tabs.Preferences:AddRightSection("Background", "moon")
+
+    Background:AddToggle("Snow", {
+        Text = "Snowflakes",
+        Default = true,
+        Callback = function(enabled) Window:SetSnow(enabled) end,
+    })
+
+    Background:AddSlider("Dim", {
+        Text = "Darkness",
+        Min = 5,
+        Max = 98,
+        Default = 72,
+        Suffix = "%",
+        Callback = function(value) Window:SetDim(value / 100) end,
+    })
+
+    local Session = Tabs.Preferences:AddLeftSection("Session", "user")
+
+    Session:AddButton({
+        Text = "Unload Aetheris",
+        Icon = "close",
+        Confirm = true,
+        ConfirmText = "Unload",
+        Callback = function() Window:Unload() end,
+    })
+
+    Tabs.Profiles:BuildProfiles()
+end
+
+-- Lobby navigation and settings load without initializing world features.
+if game.PlaceId == GPO_LOBBY_PLACE_ID then
+    local tabs = {}
+    tabs.Main = Window:AddTabGroup("Main", "layout-grid", "General")
+    tabs.Lobby = tabs.Main:AddTab("Lobby", "gpo-lobby")
+    tabs.Profiles = Window:AddTab("Profiles", "user-pen", "System")
+    tabs.Preferences = Window:AddTab("Preferences", "user-cog", "System")
+    buildSystemTabs(tabs)
+    tabs.Main:SetFolded(false, true)
+    Window:SelectTab(tabs.Main, tabs.Lobby)
+    Window:LoadAutoloadConfig()
+    return Window
+end
 
 local Tabs = {
     Home = Window:AddTab("Home", "birdhouse", "General"),
@@ -4552,93 +4656,7 @@ Window.gui.Destroying:Once(function()
     islandRenderer:Destroy()
 end)
 
-local Menu = Tabs.Preferences:AddLeftSection("Menu", "layout-grid")
-
-Menu:AddToggle("Notifications", {
-    Text = "Notifications",
-    Default = true,
-    Callback = function(enabled)
-        Window:SetNotifications(enabled)
-    end,
-})
-
-Menu:AddDropdown("WindowSize", {
-    Text = "Menu size",
-    Values = { "Compact", "Default", "Large" },
-    Default = "Default",
-    Callback = function(size) Window:SetSizePreset(size) end,
-})
-
-Menu:AddKeybind("MinimizeKey", {
-    Text = "Minimize menu",
-    Default = Enum.KeyCode.F6,
-    Mode = "Hold",
-    Changed = function(active)
-        if active then Window:Minimize() end
-    end,
-})
-
-local Appearance = Tabs.Preferences:AddLeftSection("Appearance", "palette")
-
-local Theme = Appearance:AddDropdown("Preset", {
-    Text = "Theme",
-    Values = { "Aetheris", "Silver", "Graphite", "Iris", "Rose", "Glacier" },
-    Default = "Aetheris",
-    Save = false,
-})
-
-local Accent = Appearance:AddColorPicker("Accent", {
-    Text = "Accent color",
-    Default = Window.Accent,
-    Callback = function(color) Window:SetAccent(color) end,
-})
-
-Theme:OnChanged(function(name)
-    Accent:SetValue(Color3.fromHex(Library.Themes[name]))
-end)
-
-local Overlays = Tabs.Preferences:AddRightSection("Overlays", "list")
-
-Overlays:AddToggle("Watermark", {
-    Text = "Watermark",
-    Default = true,
-    Callback = function(enabled) Window:ShowWatermark(enabled) end,
-})
-
-Overlays:AddToggle("Overlay", {
-    Text = "Keybind tray",
-    Default = true,
-    Callback = function(enabled) Window:ShowKeybinds(enabled) end,
-})
-
-local Background = Tabs.Preferences:AddRightSection("Background", "moon")
-
-Background:AddToggle("Snow", {
-    Text = "Snowflakes",
-    Default = true,
-    Callback = function(enabled) Window:SetSnow(enabled) end,
-})
-
-Background:AddSlider("Dim", {
-    Text = "Darkness",
-    Min = 5,
-    Max = 98,
-    Default = 72,
-    Suffix = "%",
-    Callback = function(value) Window:SetDim(value / 100) end,
-})
-
-local Session = Tabs.Preferences:AddLeftSection("Session", "user")
-
-Session:AddButton({
-    Text = "Unload Aetheris",
-    Icon = "close",
-    Confirm = true,
-    ConfirmText = "Unload",
-    Callback = function() Window:Unload() end,
-})
-
-Tabs.Profiles:BuildProfiles()
+buildSystemTabs(Tabs)
 Window:LoadAutoloadConfig()
 
 if getgenv and getgenv().AetherisGPOAutoRejoinResume then
