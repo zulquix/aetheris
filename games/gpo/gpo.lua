@@ -510,8 +510,8 @@ do
         Tooltip = "Farms the selected mob with Melee, automatically attacking and switching targets.",
     })
     entityFarmOptions.Position = targets:AddDropdown("EntityFarmPosition", {
-        Text = "Position", Values = { "Above", "Under", "Behind", "Front", "Left", "Right", "Orbit" },
-        Default = "Above",
+        Text = "Position", Values = { "Orbit", "Above", "Behind", "Front", "Left", "Right" },
+        Default = "Orbit",
     })
     entityFarmOptions.Offset = targets:AddSlider("EntityFarmOffset", {
         Text = "Distance", Min = 2, Max = 5, Default = 5, Increment = .25, Suffix = " studs",
@@ -524,8 +524,8 @@ do
         Text = "Target switch delay", Min = 0, Max = 1, Default = .1, Increment = .05, Suffix = "s",
     })
     entityFarmOptions.OrbitSpeed = targets:AddSlider("EntityFarmOrbitSpeed", {
-        Text = "Orbit speed", Min = 15, Max = 180, Default = 75, Increment = 5, Suffix = " deg/s",
-        Visible = false,
+        Text = "Orbit speed", Min = 30, Max = 1440, Default = 720, Increment = 30, Suffix = " deg/s",
+        Visible = true,
     })
     entityFarmOptions.Position:OnChanged(function(value)
         entityFarmOptions.OrbitSpeed:SetVisible(value == "Orbit")
@@ -2725,7 +2725,7 @@ local function createEntityMeleeAttack(options, roster, autoEquip, environment)
         if not aura.dead then aura.status = value end
     end
     function aura:Active(token, character)
-        return not self.dead and self.enabled and self.target ~= nil and self.generation == token
+        return not self.dead and not self.paused and self.enabled and self.target ~= nil and self.generation == token
             and player.Character == character
     end
     function aura:Targets(character, root, reach)
@@ -2791,7 +2791,7 @@ local function createEntityMeleeAttack(options, roster, autoEquip, environment)
         return context.remote:InvokeServer(payload, swingId)
     end
     function aura:Step()
-        if self.dead or not self.enabled or not self.target or self.busy or self.inFlight >= 2 or os.clock() < self.nextAttack then return end
+        if self.dead or self.paused or not self.enabled or not self.target or self.busy or self.inFlight >= 2 or os.clock() < self.nextAttack then return end
         if input:GetFocusedTextBox() or input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
         local character = player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -2886,6 +2886,12 @@ local function createEntityMeleeAttack(options, roster, autoEquip, environment)
             end
         end)
     end
+    function aura:SetPaused(paused)
+        paused = paused == true
+        if self.paused == paused then return end
+        self.paused = paused
+        self.generation += 1
+    end
     function aura:SetTarget(model)
         if self.dead or (self.target == model and self.enabled == (model ~= nil)) then return end
         self.target, self.enabled = model, model ~= nil
@@ -2905,6 +2911,138 @@ local function createEntityMeleeAttack(options, roster, autoEquip, environment)
     return aura
 end
 
+local function createEntityNavigator(environment)
+    environment = environment or {}
+    local service = environment.PathfindingService or game:GetService("PathfindingService")
+    local world = environment.Workspace or workspace
+    local clock = environment.Clock or os.clock
+    local nav = { generation = 0, waypointIndex = 1, nextRequestAt = 0 }
+    function nav:ClearPath()
+        if self.blocked then self.blocked:Disconnect(); self.blocked = nil end
+        if self.path then self.path:Destroy(); self.path = nil end
+        self.waypoints, self.goalPosition, self.bestDistance, self.progressAt = nil, nil, nil, nil
+    end
+    function nav:Reset()
+        self.generation += 1
+        self:ClearPath()
+        if self.worker then pcall(task.cancel, self.worker); self.worker = nil end
+        if self.computingPath then self.computingPath:Destroy(); self.computingPath = nil end
+        self.pending, self.nextRequestAt, self.character, self.target = false, 0, nil, nil
+    end
+    function nav:Query(character, target)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = { character, target }
+        local npcs = world:FindFirstChild("NPCs")
+        local effects = world:FindFirstChild("Effects")
+        if npcs then table.insert(ignore, npcs) end
+        if effects then table.insert(ignore, effects) end
+        params.FilterDescendantsInstances = ignore
+        params.IgnoreWater = true
+        params.RespectCanCollide = true
+        return params
+    end
+    function nav:Request(character, root, humanoid, target, targetRoot)
+        if self.dead or self.pending or clock() < self.nextRequestAt then return end
+        self.pending, self.nextRequestAt = true, clock() + .75
+        local generation = self.generation
+        local finish = targetRoot.Position
+        local start = root.Position
+        local params = self:Query(character, target)
+        self.worker = task.defer(function()
+            local path
+            local ok, err = pcall(function()
+                path = service:CreatePath({
+                    AgentRadius = 2, AgentHeight = math.max(5, humanoid.HipHeight + root.Size.Y + 1),
+                    AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4,
+                    Costs = { Water = math.huge },
+                })
+                self.computingPath = path
+                -- Project elevated orbit/recovery positions onto the walkable surface.
+                local ground = world:Raycast(start + Vector3.new(0, 2, 0), Vector3.new(0, -100, 0), params)
+                local destination = world:Raycast(finish + Vector3.new(0, 2, 0), Vector3.new(0, -30, 0), params)
+                local standing = humanoid.HipHeight + root.Size.Y * .5
+                path:ComputeAsync(ground and ground.Position + Vector3.new(0, standing, 0) or start,
+                    destination and destination.Position + Vector3.new(0, standing, 0) or finish)
+            end)
+            if self.dead or generation ~= self.generation or self.character ~= character or self.target ~= target then
+                if path then path:Destroy() end
+                return
+            end
+            self.computingPath, self.worker, self.pending = nil, nil, false
+            if not ok or path.Status ~= Enum.PathStatus.Success then
+                if path then path:Destroy() end
+                self.status, self.lastError = "Waiting for a route", not ok and tostring(err) or nil
+                self.nextRequestAt = clock() + 1
+                return
+            end
+            self:ClearPath()
+            self.path, self.waypoints, self.waypointIndex = path, path:GetWaypoints(), 1
+            self.goalPosition, self.progressAt = finish, clock()
+            self.routes = (self.routes or 0) + 1
+            self.status = "Following path"
+            self.blocked = path.Blocked:Connect(function(index)
+                if index >= self.waypointIndex then
+                    self:ClearPath()
+                    self.nextRequestAt = 0
+                end
+            end)
+        end)
+    end
+    function nav:Goal(character, root, humanoid, target)
+        if self.dead then return nil, true end
+        local targetRoot = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
+        if not targetRoot then return nil, true end
+        if self.character ~= character or self.target ~= target then
+            self:Reset()
+            self.character, self.target = character, target
+        end
+        local difference = targetRoot.Position - root.Position
+        local clear = world:Raycast(root.Position, difference, self:Query(character, target)) == nil
+        if difference.Magnitude <= 9 and clear then
+            if self.path or self.pending then
+                self:Reset()
+                self.character, self.target = character, target
+            end
+            self.status = "In combat range"
+            return nil, false
+        end
+        if not self.path or not self.goalPosition or (targetRoot.Position - self.goalPosition).Magnitude > 6 then
+            self:Request(character, root, humanoid, target, targetRoot)
+        end
+        local points = self.waypoints
+        if not points then return nil, true end
+        local standing = humanoid.HipHeight + root.Size.Y * .5
+        while points[self.waypointIndex] do
+            local waypoint = points[self.waypointIndex]
+            local goal = waypoint.Position + Vector3.new(0, standing, 0)
+            if (goal - root.Position).Magnitude > 2 then
+                local distance = (goal - root.Position).Magnitude
+                if not self.bestDistance or distance < self.bestDistance - .2 then
+                    self.bestDistance, self.progressAt = distance, clock()
+                elseif clock() - self.progressAt > 1.5 then
+                    self:ClearPath()
+                    self.nextRequestAt = 0
+                    return nil, true
+                end
+                if waypoint.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
+                return goal, true
+            end
+            self.waypointIndex += 1
+            self.bestDistance, self.progressAt = nil, clock()
+        end
+        self:ClearPath()
+        self.nextRequestAt = 0
+        return nil, true
+    end
+    function nav:Destroy()
+        if self.dead then return end
+        self.dead = true
+        self:Reset()
+    end
+    return nav
+end
+
 local function createEntityFarm(options, roster, autoEquip, attack, environment)
     environment = environment or {}
     local player = environment.Player or game:GetService("Players").LocalPlayer
@@ -2914,6 +3052,8 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
     local overrides = createOverrides()
     local farm = { dead = false, running = false, connections = {}, angle = 0, nextTargetAt = 0 }
     local clock = environment.Clock or os.clock
+    local navigator = environment.Navigator or createEntityNavigator(environment)
+    farm.Navigator = navigator
 
     function farm:Character()
         local character = player.Character
@@ -2949,15 +3089,20 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
     function farm:SetTarget(model)
         if self.target == model then return end
         self.target = model
+        navigator:Reset()
+        self.recovering, self.orbitFollowing = false, false
+        self.recoverUntil, self.nextRecoveryAttempt = nil, nil
         attack:SetTarget(model)
+        attack:SetPaused(false)
     end
     function farm:Goal(part, dt)
         local spacing = math.clamp(options.Offset.Value, 2, 5)
         local position = options.Position.Value
-        self.angle = (self.angle + math.rad(options.OrbitSpeed.Value) * math.min(dt or 0, .1)) % (math.pi * 2)
+        if position == "Orbit" and self.orbitFollowing and not self.recovering then
+            self.angle = (self.angle + math.rad(options.OrbitSpeed.Value) * math.min(dt or 0, .1)) % (math.pi * 2)
+        end
         local offset
         if position == "Above" then offset = Vector3.new(0, spacing, 0)
-        elseif position == "Under" then offset = Vector3.new(0, -spacing, 0)
         elseif position == "Orbit" then
             local height = math.min(1, spacing * .25)
             local radius = math.sqrt(spacing * spacing - height * height)
@@ -2977,6 +3122,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         return goal, CFrame.lookAt(goal, part.Position, up)
     end
     function farm:ReleaseMovement()
+        navigator:Reset()
         if self.descendantAdded then self.descendantAdded:Disconnect(); self.descendantAdded = nil end
         local root, humanoid = self.moveRoot, self.moveHumanoid
         -- Leave underground positioning in open space before restoring collisions.
@@ -2998,19 +3144,99 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         end
         overrides:Reset("EntityMovement")
         self.moveCharacter, self.moveRoot, self.moveHumanoid, self.exitPosition, self.originalFacing = nil, nil, nil, nil, nil
+        self.bodyParts, self.poseJoints, self.orbitFollowing = nil, nil, false
     end
     function farm:BindMovement(character, root, humanoid)
         if self.moveCharacter == character and self.moveRoot == root then return end
         self:ReleaseMovement()
         self.moveCharacter, self.moveRoot, self.moveHumanoid = character, root, humanoid
         self.originalFacing = root.CFrame.LookVector
+        self.bodyParts, self.poseJoints = {}, {}
         local function noclip(object)
-            if object:IsA("BasePart") then overrides:Set("EntityMovement", object, "CanCollide", false) end
+            if object:IsA("BasePart") then
+                self.bodyParts[object] = true
+                overrides:Set("EntityMovement", object, "CanCollide", false)
+            elseif object:IsA("Motor6D") and object.Part0 and object.Part1 then
+                table.insert(self.poseJoints, { motor = object, part0 = object.Part0, part1 = object.Part1 })
+            end
         end
         self.descendantAdded = character.DescendantAdded:Connect(noclip)
         for _, object in ipairs(character:GetDescendants()) do noclip(object) end
+        local known = {}
+        for _, joint in ipairs(self.poseJoints) do known[joint.motor] = true end
+        local constraints = character:FindFirstChild("RagdollConstraints")
+        if constraints then
+            for _, constraint in ipairs(constraints:GetChildren()) do
+                local reference = constraint:FindFirstChild("RigidJoint")
+                local motor = reference and reference:IsA("ObjectValue") and reference.Value
+                local attachment = motor and (constraint:IsA("BallSocketConstraint") or constraint:IsA("HingeConstraint"))
+                    and constraint.Attachment1
+                local limb = attachment and attachment.Parent
+                if motor and motor:IsA("Motor6D") and motor.Part0 and limb and limb:IsA("BasePart")
+                    and not known[motor] then
+                    table.insert(self.poseJoints, { motor = motor, part0 = motor.Part0, part1 = limb })
+                    known[motor] = true
+                end
+            end
+        end
         overrides:Set("EntityMovement", humanoid, "AutoRotate", false)
 
+    end
+    function farm:InRecovery(character, humanoid)
+        local now = clock()
+        local forced = humanoid:GetAttribute("forcedRagdoll")
+        local stunned = forced ~= nil and forced ~= false
+        for _, name in ipairs({ "Stun", "HitStun", "Dizzed", "frozen", "PB" }) do
+            local flag = character:FindFirstChild(name)
+            if flag and (not flag:IsA("BoolValue") or flag.Value) then stunned = true end
+        end
+        stunned = stunned or character:GetAttribute("Stunned") == true or character:GetAttribute("Dazed") == true
+        local state = humanoid:GetState()
+        local knocked = state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Ragdoll
+            or state == Enum.HumanoidStateType.FallingDown or humanoid.PlatformStand
+            or humanoid:GetAttribute("isRagdolled") == true
+        if stunned then
+            self.recoverUntil = now + .25
+        elseif knocked and now >= (self.nextRecoveryAttempt or 0) then
+            -- Let the game's ragdoll handler reconnect its own joints when the stun clears.
+            humanoid.PlatformStand = false
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+            self.nextRecoveryAttempt = now + .2
+            self.recoverUntil = now + .25
+        end
+        return stunned or knocked or now < (self.recoverUntil or 0)
+    end
+    function farm:ApplyPose(character, root, pose, recovering)
+        local transform = pose * root.CFrame:Inverse()
+        -- Carry disconnected ragdoll assemblies along with the root.
+        if recovering then
+            character:PivotTo(transform * character:GetPivot())
+        else root.CFrame = pose end
+        if recovering then
+            local pending = {}
+            for _, joint in ipairs(self.poseJoints or {}) do table.insert(pending, joint) end
+            local posed = { [root] = true }
+            for _ = 1, #pending do
+                local progress = false
+                for index = #pending, 1, -1 do
+                    local joint = pending[index]
+                    if joint.motor.Parent and joint.part0:IsDescendantOf(character) and joint.part1:IsDescendantOf(character)
+                        and posed[joint.part0] then
+                        joint.part1.CFrame = joint.part0.CFrame * joint.motor.C0 * joint.motor.C1:Inverse()
+                        posed[joint.part1] = true
+                        table.remove(pending, index)
+                        progress = true
+                    end
+                end
+                if not progress then break end
+            end
+        end
+        for part in pairs(self.bodyParts or {}) do
+            if part:IsDescendantOf(character) then
+                part.AssemblyLinearVelocity = Vector3.zero
+                part.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
     end
     function farm:Step(dt)
         if self.dead or not self.running then return end
@@ -3040,25 +3266,38 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         end
         local part = roster.GetRoot(self.target)
         self:BindMovement(character, root, humanoid)
-        local goal, rotation = self:Goal(part, dt)
-        if options.Position.Value == "Under" then
-            self.exitPosition = part.Position + Vector3.new(0, 7, 0)
-        elseif self.exitPosition and root.Position.Y >= self.exitPosition.Y - 4 then
-            self.exitPosition = nil
+        local recovering = self:InRecovery(character, humanoid)
+        if recovering and not self.recovering then
+            self.recoveries = (self.recoveries or 0) + 1
+            navigator:Reset()
         end
-        -- Recompute and apply the target pose on every simulation frame.
+        self.recovering = recovering
+        local waypoint, navigating
+        if not recovering then waypoint, navigating = navigator:Goal(character, root, humanoid, self.target) end
+        if navigating then self.orbitFollowing = false end
+        local goal, rotation = self:Goal(part, dt)
+        if navigating then goal = waypoint or root.Position end
+        -- Keep the chosen farming position; recovery does not add evasive movement.
         self.updatedFrames = (self.updatedFrames or 0) + 1
         local delta = goal - root.Position
         local step = math.min(delta.Magnitude, options.Speed.Value * math.clamp(dt or 0, 0, .1))
-        local position = delta.Magnitude > .001 and root.Position + delta.Unit * step or goal
+        local following = options.Position.Value == "Orbit" and self.orbitFollowing and not recovering and not navigating
+        local position = following and goal or delta.Magnitude > .001 and root.Position + delta.Unit * step or goal
         local direction = part.Position - position
-        if direction.Magnitude > .001 then
-            local unit = direction.Unit
-            local up = math.abs(unit:Dot(Vector3.yAxis)) > .98 and part.CFrame.LookVector or Vector3.yAxis
-            root.CFrame = CFrame.lookAt(position, part.Position, up)
-        else root.CFrame = CFrame.new(position) * rotation.Rotation end
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
+        local pose
+        if recovering then
+            local forward = Vector3.new(part.CFrame.LookVector.X, 0, part.CFrame.LookVector.Z)
+            if forward.Magnitude < .01 then forward = Vector3.new(0, 0, -1) end
+            pose = CFrame.lookAt(position, position + forward.Unit)
+        elseif direction.Magnitude > .001 then
+            local up = math.abs(direction.Unit:Dot(Vector3.yAxis)) > .98 and part.CFrame.LookVector or Vector3.yAxis
+            pose = CFrame.lookAt(position, part.Position, up)
+        else pose = CFrame.new(position) * rotation.Rotation end
+        self:ApplyPose(character, root, pose, recovering)
+        if not recovering and not navigating and (root.Position - goal).Magnitude <= .75 then
+            self.orbitFollowing = options.Position.Value == "Orbit"
+        end
+        attack:SetPaused(recovering or navigating)
         humanoid:Move(Vector3.zero, false)
     end
     function farm:Stop()
@@ -3120,6 +3359,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         self:Stop()
         for _, connection in ipairs(self.connections) do connection:Disconnect() end
         table.clear(self.connections)
+        navigator:Destroy()
         overrides:Destroy()
     end
     return farm
