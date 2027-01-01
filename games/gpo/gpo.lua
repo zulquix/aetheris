@@ -505,18 +505,39 @@ do
         Text = "Target mob", Values = {}, AllowNull = true, Placeholder = "Select a mob...",
         Tooltip = "One entry per mob name. Targets stay listed after death or despawn.",
     })
+    entityFarmOptions.Running = targets:AddToggle("EntityFarmEnabled", {
+        Text = "Start autofarm", Default = false, Save = false,
+        Tooltip = "Farms the selected mob with Melee, automatically attacking and switching targets.",
+    })
+    entityFarmOptions.Position = targets:AddDropdown("EntityFarmPosition", {
+        Text = "Position", Values = { "Above", "Under", "Behind", "Front", "Left", "Right", "Orbit" },
+        Default = "Above",
+    })
+    entityFarmOptions.Offset = targets:AddSlider("EntityFarmOffset", {
+        Text = "Distance", Min = 2, Max = 5, Default = 5, Increment = .25, Suffix = " studs",
+        Tooltip = "Distance from the target. Kept within the built-in melee reach.",
+    })
+    entityFarmOptions.Speed = targets:AddSlider("EntityFarmTravelSpeed", {
+        Text = "Tween speed", Min = 20, Max = 200, Default = 40, Increment = 5, Suffix = " studs/s",
+    })
+    entityFarmOptions.SwitchDelay = targets:AddSlider("EntityFarmSwitchDelay", {
+        Text = "Target switch delay", Min = 0, Max = 1, Default = .1, Increment = .05, Suffix = "s",
+    })
+    entityFarmOptions.OrbitSpeed = targets:AddSlider("EntityFarmOrbitSpeed", {
+        Text = "Orbit speed", Min = 15, Max = 180, Default = 75, Increment = 5, Suffix = " deg/s",
+        Visible = false,
+    })
+    entityFarmOptions.Position:OnChanged(function(value)
+        entityFarmOptions.OrbitSpeed:SetVisible(value == "Orbit")
+    end)
     local equip = Tabs.EntityFarm:AddRightSection("Auto Equip", "target")
     entityFarmOptions.Weapon = equip:AddDropdown("EntityFarmWeapon", {
-        Text = "Weapon", Values = {}, AllowNull = true, Placeholder = "Select a weapon...",
-        Tooltip = "Weapons available in your backpack or currently equipped.",
+        Text = "Weapon", Values = { "Melee" }, Default = "Melee", AllowNull = true, Placeholder = "Select a weapon...",
+        Tooltip = "Melee attacks automatically during autofarm. More farming weapons will be added later.",
     })
     entityFarmOptions.AutoEquip = equip:AddToggle("EntityFarmAutoEquip", {
         Text = "Auto equip", Default = false, Save = false,
-        Tooltip = "Keeps the selected weapon equipped, including after respawning.",
-    })
-    entityFarmOptions.FistsAura = equip:AddToggle("EntityFarmFistsAura", {
-        Text = "Fists kill aura", Default = false, Save = false,
-        Tooltip = "Equips Melee and attacks nearby mobs. Uses the selected mob type, or all enemies when no mob is selected. Overrides Auto Equip while enabled.",
+        Tooltip = "Keeps the selected weapon equipped outside autofarm. Autofarm equips Melee automatically.",
     })
 end
 local espOptions = {}
@@ -2544,7 +2565,7 @@ local function createEntityAutoEquip(options, environment)
     environment = environment or {}
     local player = environment.Player or game:GetService("Players").LocalPlayer
     local run = environment.RunService or game:GetService("RunService")
-    local controller = { dead = false, connections = {}, containers = {}, names = {}, lastAttempt = -math.huge }
+    local controller = { dead = false, connections = {}, containers = {}, names = { Melee = true }, lastAttempt = -math.huge }
     local function weapon(tool)
         if not tool:IsA("Tool") then return false end
         local category = tool:GetAttribute("Category")
@@ -2555,9 +2576,9 @@ local function createEntityAutoEquip(options, environment)
         return player:FindFirstChildOfClass("Backpack")
     end
     function controller:Equip()
-        local fists = options.FistsAura and options.FistsAura.Value
-        if self.dead or (not options.AutoEquip.Value and not fists) then return end
-        local selected = fists and "Melee" or options.Weapon.Value
+        local farming = options.Running.Value
+        if self.dead or (not options.AutoEquip.Value and not farming) then return end
+        local selected = options.Weapon.Value
         if type(selected) ~= "string" or selected == "" then return end
         local character = player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -2649,7 +2670,7 @@ local function createEntityAutoEquip(options, environment)
         if self.dead then return end
         if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
         self.lastAttempt = -math.huge
-        if options.AutoEquip.Value or (options.FistsAura and options.FistsAura.Value) then
+        if options.AutoEquip.Value or options.Running.Value then
             local elapsed = 0
             self.heartbeat = run.Heartbeat:Connect(function(dt)
                 elapsed += dt
@@ -2691,7 +2712,7 @@ local function createEntityAutoEquip(options, environment)
     return controller
 end
 
-local function createEntityFistsAura(options, roster, autoEquip, environment)
+local function createEntityMeleeAttack(options, roster, autoEquip, environment)
     environment = environment or {}
     local player = environment.Player or game:GetService("Players").LocalPlayer
     local players = game:GetService("Players")
@@ -2699,12 +2720,12 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
     local input = environment.Input or game:GetService("UserInputService")
     local replicated = game:GetService("ReplicatedStorage")
     local http = game:GetService("HttpService")
-    local aura = { dead = false, generation = 0, nextAttack = 0, inFlight = 0 }
+    local aura = { dead = false, enabled = false, generation = 0, nextAttack = 0, inFlight = 0 }
     local function status(value)
         if not aura.dead then aura.status = value end
     end
     function aura:Active(token, character)
-        return not self.dead and options.FistsAura.Value and self.generation == token
+        return not self.dead and self.enabled and self.target ~= nil and self.generation == token
             and player.Character == character
     end
     function aura:Targets(character, root, reach)
@@ -2712,7 +2733,7 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
         local selected = options.Mob.Value
         for _, actor in ipairs(roster:GetPlayers()) do
             local model = actor.Character
-            if model and model ~= character and not seen[model] and not players:GetPlayerFromCharacter(model) then
+            if model and model == self.target and model ~= character and not seen[model] and not players:GetPlayerFromCharacter(model) then
                 seen[model] = true
                 local humanoid = model:FindFirstChildOfClass("Humanoid")
                 local part = roster.GetRoot(model)
@@ -2728,7 +2749,7 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
                     and part and part:IsA("BasePart") and part.Parent and not model:FindFirstChildOfClass("ForceField")
                     and (not selected or selected == "" or model.Name:lower() == selected:lower()) then
                     local distance = (part.Position - root.Position).Magnitude
-                    if distance <= reach then
+                    if distance <= reach + .05 then
                         local visible
                         if environment.Visible then visible = environment.Visible(character, model, root, part)
                         else
@@ -2757,16 +2778,20 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
         local remote = events and events:FindFirstChild("CombatRegister")
         local animations = replicated:FindFirstChild("CombatAnimations")
         animations = animations and animations:FindFirstChild("Melee")
-        local dash = animations and animations:FindFirstChild("Dash")
-        if not remote or not remote:IsA("RemoteFunction") or not dash or not dash:IsA("Animation") then return nil end
-        return { remote = remote, animations = animations, reach = 5, cooldown = .25, hitDelay = 0 }
+        if not remote or not remote:IsA("RemoteFunction") or not animations then return nil end
+        for _, name in ipairs({ "Punch1", "Punch2", "Punch3", "GroundPunch4", "GroundPunch5" }) do
+            local animation = animations:FindFirstChild(name)
+            if not animation or not animation:IsA("Animation") then return nil end
+        end
+        return { remote = remote, animations = animations, reach = 5, cooldown = .25,
+            hitDelay = .1, speed = 1.75, finisherRecovery = 1.5 }
     end
     local function send(context, payload, swingId)
         if environment.Send then return environment.Send(context, payload, swingId) end
         return context.remote:InvokeServer(payload, swingId)
     end
     function aura:Step()
-        if self.dead or not options.FistsAura.Value or self.busy or self.inFlight >= 2 or os.clock() < self.nextAttack then return end
+        if self.dead or not self.enabled or not self.target or self.busy or self.inFlight >= 2 or os.clock() < self.nextAttack then return end
         if input:GetFocusedTextBox() or input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
         local character = player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -2793,23 +2818,32 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
                 if #self:Targets(character, root, reach) == 0 then
                     self.nextAttack = os.clock() + .1; status("Waiting for nearby mobs"); return
                 end
-                local animation = context.animations:FindFirstChild("Dash")
-                if not animation then status("Attack unavailable"); self.nextAttack = os.clock() + 1; return end
+                local now = os.clock()
+                if self.comboCharacter ~= character or not self.lastComboAt or now - self.lastComboAt > 1.1 then
+                    self.combo = 0
+                end
+                local combo = (self.combo or 0) % 5 + 1
+                local name = combo <= 3 and ("Punch" .. combo) or ("GroundPunch" .. combo)
+                local animation = context.animations:FindFirstChild(name)
+                if not animation then status("Attack unavailable"); self.nextAttack = now + 1; return end
                 local swingId = http:GenerateGUID(true)
-                self.lastSwing = os.clock()
-                self.nextAttack = self.lastSwing + math.max(.25, context.cooldown or .25)
+                self.combo, self.comboCharacter, self.lastComboAt = combo, character, now
+                self.lastSwing = now
+                self.nextAttack = now + math.max(.25, context.cooldown or .25)
+                    + (combo == 5 and (context.finisherRecovery or 1.5) or 0)
                 self.inFlight += 1
                 local ticket = { remaining = 2, failed = false }
                 local function finished()
                     ticket.remaining -= 1
                     if ticket.remaining == 0 then self.inFlight = math.max(0, self.inFlight - 1) end
                 end
-                -- Initiate the captured swing first. Its network reply must not delay the hit.
+                -- Match the normal five-hit ground combo without playing local animation tracks.
                 task.spawn(function()
                     local ok, err = pcall(function()
                         if not self:Active(token, character) then return end
                         self.sentSwings = (self.sentSwings or 0) + 1
-                        send(context, { "swingsfx", "Melee", 1, "Ground", true, animation, 2, 1.5 }, swingId)
+                        send(context, { "swingsfx", "Melee", combo, "Ground", false, animation,
+                            context.speed or 1.75, 1.5, root.CFrame }, swingId)
                     end)
                     if not ok then
                         ticket.failed = true
@@ -2817,7 +2851,7 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
                     end
                     finished()
                 end)
-                task.defer(function()
+                task.delay(context.hitDelay or .1, function()
                     local ok, err = pcall(function()
                         if ticket.failed or not self:Active(token, character) or humanoid.Health <= 0 or melee.Parent ~= character then return end
                         local targets = self:Targets(character, root, reach)
@@ -2830,7 +2864,7 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
                         if #parts == 0 then return end
                         self.lastSwingId = swingId
                         self.sentBatches = (self.sentBatches or 0) + 1
-                        send(context, { "damage", parts, "Melee", { 1, "Ground", "Melee" }, true, root.CFrame }, swingId)
+                        send(context, { "damage", parts, "Melee", { combo, "Ground", "Melee" }, true, root.CFrame }, swingId)
                         -- Observe health asynchronously; confirmation never blocks the next hit.
                         task.delay(.12, function()
                             if not self:Active(token, character) then return end
@@ -2852,28 +2886,243 @@ local function createEntityFistsAura(options, roster, autoEquip, environment)
             end
         end)
     end
-    function aura:Sync()
-        if self.dead then return end
+    function aura:SetTarget(model)
+        if self.dead or (self.target == model and self.enabled == (model ~= nil)) then return end
+        self.target, self.enabled = model, model ~= nil
         self.generation += 1
-        self.nextAttack = 0
         if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
-        autoEquip:Sync()
-        if options.FistsAura.Value then
-            status("Waiting for nearby mobs")
+        if self.enabled then
+            status("Waiting for target")
             self.heartbeat = run.Heartbeat:Connect(function() self:Step() end)
-            self:Step()
         else status("Disabled") end
     end
-    options.FistsAura:OnChanged(function() aura:Sync() end)
-    options.Mob:OnChanged(function() aura:Sync() end)
     function aura:Destroy()
         if self.dead then return end
         self.dead = true
         self.generation += 1
         if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
     end
-    aura:Sync()
     return aura
+end
+
+local function createEntityFarm(options, roster, autoEquip, attack, environment)
+    environment = environment or {}
+    local player = environment.Player or game:GetService("Players").LocalPlayer
+    local players = game:GetService("Players")
+    local run = environment.RunService or game:GetService("RunService")
+    local world = environment.Workspace or workspace
+    local overrides = createOverrides()
+    local farm = { dead = false, running = false, connections = {}, angle = 0, nextTargetAt = 0 }
+    local clock = environment.Clock or os.clock
+
+    function farm:Character()
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if character and humanoid and humanoid.Health > 0 and root and root.Parent and not root.Anchored then
+            return character, root, humanoid
+        end
+    end
+    function farm:Valid(model)
+        if not model or not model.Parent or model == player.Character
+            or players:GetPlayerFromCharacter(model) then return false end
+        if roster.root and not model:IsDescendantOf(roster.root) then return false end
+        local selected = options.Mob.Value
+        if type(selected) ~= "string" or selected == "" or model.Name:lower() ~= selected:lower() then return false end
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        local root = roster.GetRoot(model)
+        return humanoid and humanoid.Health > 0 and humanoid.MaxHealth > 0 and humanoid.MaxHealth < math.huge
+            and root and root:IsA("BasePart") and root.Parent
+            and not model:FindFirstChildOfClass("ForceField")
+    end
+    function farm:Choose(root)
+        local nearest, distance
+        for _, actor in ipairs(roster:GetPlayers()) do
+            local model = actor.Character
+            if self:Valid(model) then
+                local range = (roster.GetRoot(model).Position - root.Position).Magnitude
+                if not distance or range < distance then nearest, distance = model, range end
+            end
+        end
+        return nearest
+    end
+    function farm:SetTarget(model)
+        if self.target == model then return end
+        self.target = model
+        attack:SetTarget(model)
+    end
+    function farm:Goal(part, dt)
+        local spacing = math.clamp(options.Offset.Value, 2, 5)
+        local position = options.Position.Value
+        self.angle = (self.angle + math.rad(options.OrbitSpeed.Value) * math.min(dt or 0, .1)) % (math.pi * 2)
+        local offset
+        if position == "Above" then offset = Vector3.new(0, spacing, 0)
+        elseif position == "Under" then offset = Vector3.new(0, -spacing, 0)
+        elseif position == "Orbit" then
+            local height = math.min(1, spacing * .25)
+            local radius = math.sqrt(spacing * spacing - height * height)
+            offset = Vector3.new(math.cos(self.angle) * radius, height, math.sin(self.angle) * radius)
+        else
+            local localOffset = position == "Front" and Vector3.new(0, 0, -spacing)
+                or position == "Left" and Vector3.new(-spacing, 0, 0)
+                or position == "Right" and Vector3.new(spacing, 0, 0)
+                or Vector3.new(0, 0, spacing)
+            local forward = Vector3.new(part.CFrame.LookVector.X, 0, part.CFrame.LookVector.Z)
+            if forward.Magnitude < .01 then forward = Vector3.new(0, 0, -1) end
+            offset = CFrame.lookAt(Vector3.zero, forward.Unit):VectorToWorldSpace(localOffset)
+        end
+        local goal = part.Position + offset
+        local direction = (part.Position - goal).Unit
+        local up = math.abs(direction:Dot(Vector3.yAxis)) > .98 and part.CFrame.LookVector or Vector3.yAxis
+        return goal, CFrame.lookAt(goal, part.Position, up)
+    end
+    function farm:ReleaseMovement()
+        if self.descendantAdded then self.descendantAdded:Disconnect(); self.descendantAdded = nil end
+        local root, humanoid = self.moveRoot, self.moveHumanoid
+        -- Leave underground positioning in open space before restoring collisions.
+        if root and root.Parent and humanoid and humanoid.Health > 0 and self.exitPosition
+            and root.Position.Y < self.exitPosition.Y - 4 then
+            root.CFrame = CFrame.new(self.exitPosition) * root.CFrame.Rotation
+        end
+        if root and root.Parent then
+            if humanoid and humanoid.Health > 0 then
+                local facing = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+                if facing.Magnitude < .05 and self.originalFacing then
+                    facing = Vector3.new(self.originalFacing.X, 0, self.originalFacing.Z)
+                end
+                if facing.Magnitude < .05 then facing = Vector3.new(0, 0, -1) end
+                root.CFrame = CFrame.lookAt(root.Position, root.Position + facing.Unit)
+            end
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+        overrides:Reset("EntityMovement")
+        self.moveCharacter, self.moveRoot, self.moveHumanoid, self.exitPosition, self.originalFacing = nil, nil, nil, nil, nil
+    end
+    function farm:BindMovement(character, root, humanoid)
+        if self.moveCharacter == character and self.moveRoot == root then return end
+        self:ReleaseMovement()
+        self.moveCharacter, self.moveRoot, self.moveHumanoid = character, root, humanoid
+        self.originalFacing = root.CFrame.LookVector
+        local function noclip(object)
+            if object:IsA("BasePart") then overrides:Set("EntityMovement", object, "CanCollide", false) end
+        end
+        self.descendantAdded = character.DescendantAdded:Connect(noclip)
+        for _, object in ipairs(character:GetDescendants()) do noclip(object) end
+        overrides:Set("EntityMovement", humanoid, "AutoRotate", false)
+
+    end
+    function farm:Step(dt)
+        if self.dead or not self.running then return end
+        if options.Weapon.Value ~= "Melee" then
+            self:Stop()
+            if environment.Notify then environment.Notify("Autofarm currently supports Melee. More weapons are coming.") end
+            return
+        end
+        if environment.MovementBlocked and environment.MovementBlocked() then self:Stop(); return end
+        local character, root, humanoid = self:Character()
+        if not character then
+            self:SetTarget(nil)
+            self:ReleaseMovement()
+            return
+        end
+        if self.target and not self:Valid(self.target) then
+            self:SetTarget(nil)
+            self.nextTargetAt = clock() + options.SwitchDelay.Value
+        end
+        if not self.target and clock() >= self.nextTargetAt then
+            self:SetTarget(self:Choose(root))
+            if not self.target then self.nextTargetAt = clock() + .2 end
+        end
+        if not self.target then
+            self:ReleaseMovement()
+            return
+        end
+        local part = roster.GetRoot(self.target)
+        self:BindMovement(character, root, humanoid)
+        local goal, rotation = self:Goal(part, dt)
+        if options.Position.Value == "Under" then
+            self.exitPosition = part.Position + Vector3.new(0, 7, 0)
+        elseif self.exitPosition and root.Position.Y >= self.exitPosition.Y - 4 then
+            self.exitPosition = nil
+        end
+        -- Recompute and apply the target pose on every simulation frame.
+        self.updatedFrames = (self.updatedFrames or 0) + 1
+        local delta = goal - root.Position
+        local step = math.min(delta.Magnitude, options.Speed.Value * math.clamp(dt or 0, 0, .1))
+        local position = delta.Magnitude > .001 and root.Position + delta.Unit * step or goal
+        local direction = part.Position - position
+        if direction.Magnitude > .001 then
+            local unit = direction.Unit
+            local up = math.abs(unit:Dot(Vector3.yAxis)) > .98 and part.CFrame.LookVector or Vector3.yAxis
+            root.CFrame = CFrame.lookAt(position, part.Position, up)
+        else root.CFrame = CFrame.new(position) * rotation.Rotation end
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        humanoid:Move(Vector3.zero, false)
+    end
+    function farm:Stop()
+        if self.heartbeat then self.heartbeat:Disconnect(); self.heartbeat = nil end
+        self.running = false
+        options.Running:SetValue(false, nil, true)
+        self:SetTarget(nil)
+        self:ReleaseMovement()
+        if not self.dead then autoEquip:Sync() end
+    end
+    function farm:Start()
+        if self.dead or self.running then return false end
+        if type(options.Mob.Value) ~= "string" or options.Mob.Value == "" then
+            options.Running:SetValue(false, nil, true)
+            if environment.Notify then environment.Notify("Select a target mob first.") end
+            return false
+        end
+        if options.Weapon.Value ~= "Melee" then
+            options.Running:SetValue(false, nil, true)
+            if environment.Notify then environment.Notify("Select Melee. More farming weapons will be added later.") end
+            return false
+        end
+        if environment.BeforeStart then environment.BeforeStart() end
+        self.running = true
+        options.Running:SetValue(true, nil, true)
+        self.nextTargetAt, self.angle = 0, 0
+        autoEquip:Sync()
+        self.heartbeat = (run.PostSimulation or run.Heartbeat):Connect(function(dt)
+            local ok, err = pcall(function() self:Step(dt) end)
+            if not ok then
+                self:Stop()
+                warn("[Aetheris GPO] Entity Farm: " .. tostring(err))
+                if environment.Notify then environment.Notify("Autofarm stopped after a movement error.") end
+            end
+        end)
+        self:Step(0)
+        return true
+    end
+    table.insert(farm.connections, player.CharacterRemoving:Connect(function()
+        farm:SetTarget(nil)
+        farm:ReleaseMovement()
+    end))
+    options.Mob:OnChanged(function()
+        farm:SetTarget(nil)
+        farm.nextTargetAt = 0
+        if farm.running then farm:Step(0) end
+    end)
+    local weaponChanged = options.Weapon.opts.Callback
+    options.Weapon:OnChanged(function(value)
+        if weaponChanged then weaponChanged(value) end
+        if farm.running and value ~= "Melee" then farm:Stop() end
+    end)
+    options.Running:OnChanged(function(enabled)
+        if enabled then farm:Start() else farm:Stop() end
+    end)
+    function farm:Destroy()
+        if self.dead then return end
+        self.dead = true
+        self:Stop()
+        for _, connection in ipairs(self.connections) do connection:Disconnect() end
+        table.clear(self.connections)
+        overrides:Destroy()
+    end
+    return farm
 end
 
 local function createEntityFarmCatalog(dropdown, environment)
@@ -4903,8 +5152,18 @@ Window.EntityFarmCatalog=entityFarmCatalog
 Window.EntityFarmOptions=entityFarmOptions
 local entityAutoEquip=createEntityAutoEquip(entityFarmOptions)
 Window.EntityAutoEquip=entityAutoEquip
-local entityFistsAura=createEntityFistsAura(entityFarmOptions,entityRoster,entityAutoEquip,{Catalog=entityFarmCatalog})
-Window.EntityFistsAura=entityFistsAura
+local entityMeleeAttack=createEntityMeleeAttack(entityFarmOptions,entityRoster,entityAutoEquip,{Catalog=entityFarmCatalog})
+Window.EntityMeleeAttack=entityMeleeAttack
+local entityFarm=createEntityFarm(entityFarmOptions,entityRoster,entityAutoEquip,entityMeleeAttack,{
+    Notify=function(message) Window:Notify("Entity Farm",message) end,
+    BeforeStart=function()
+        if farmOptions.Enabled.Value then farmOptions.Enabled:SetValue(false) end
+        if utilityOptions.Fly.Value then utilityOptions.Fly:SetValue(false) end
+        if utilityOptions.Freecam.Value then utilityOptions.Freecam:SetValue(false) end
+    end,
+    MovementBlocked=function() return farmOptions.Enabled.Value or utilityOptions.Fly.Value or utilityOptions.Freecam.Value end,
+})
+Window.EntityFarm=entityFarm
 local entityRenderer=createPlayerESP(entityOptions,{
     Name="AetherisEntityESP",Players=entityRoster,GetRoot=entityRoster.GetRoot,
     GetWeaponName=function(_,model) return entityRoster:Weapon(model) end,
@@ -4955,7 +5214,8 @@ Window.gui.Destroying:Once(function()
     espRenderer:Destroy()
     entityRenderer:Destroy()
     entityPreview:Destroy()
-    entityFistsAura:Destroy()
+    entityFarm:Destroy()
+    entityMeleeAttack:Destroy()
     entityAutoEquip:Destroy()
     entityFarmCatalog:Destroy()
     entityRoster:Destroy()
