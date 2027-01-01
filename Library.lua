@@ -2399,11 +2399,13 @@ local function connectInput(w)
         end
         if press(i) and w.results.Visible and not inside(w.results,i.Position) and not inside(w.searchArea,i.Position) then w.hideResults() end
         if key==Enum.KeyCode.Escape then w:close() w.hideResults() return end
-        if not key or processed or Input:GetFocusedTextBox() then return end
+        if not key or Input:GetFocusedTextBox() then return end
+        -- The menu key stays available when Roblox consumes it; feature binds still respect processed input.
         if key==w.key then
             if Library.current==w or not Library.current or Library.current.key~=key then w:Toggle() end
             return
         end
+        if processed then return end
         for _,c in w.binds do
             if c.Value==key and not c.disabled and c.Mode~="Always" then
                 local active=c.Active
