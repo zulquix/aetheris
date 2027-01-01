@@ -2,7 +2,7 @@ local url = "https://raw.githubusercontent.com/zulquix/aetheris/92ef655219fdf884
 
 local function supportsExample(source)
     if type(source) ~= "string" then return false end
-    for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig" }) do
+    for _, name in ipairs({ "BuildHome", "BuildProfiles", "SetNotifications", "SetSizePreset", "LoadAutoloadConfig", "AddTabGroup" }) do
         if not source:find(":" .. name .. "(", 1, true) then return false end
     end
     return source:find("function Window:syncStrip(", 1, true) ~= nil
@@ -134,9 +134,12 @@ end
 
 local Tabs = {
     Home = Window:AddTab("Home", "birdhouse", "General"),
+    Main = Window:AddTabGroup("Main", "layout-grid", "General"),
     Profiles = Window:AddTab("Profiles", "user-pen", "System"),
     Preferences = Window:AddTab("Preferences", "user-cog", "System"),
 }
+
+Tabs.Shooting = Tabs.Main:AddTab("Shooting", "crosshair")
 
 Tabs.Home:BuildHome()
 buildSystemTabs(Tabs)
