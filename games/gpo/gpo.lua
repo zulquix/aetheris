@@ -507,7 +507,7 @@ do
     })
     entityFarmOptions.Running = targets:AddToggle("EntityFarmEnabled", {
         Text = "Start autofarm", Default = false, Save = false,
-        Tooltip = "Farms the selected mob with Melee, automatically attacking and switching targets.",
+        Tooltip = "Farms with Melee, automatically attacking, blocking incoming swings, and switching targets.",
     })
     entityFarmOptions.Position = targets:AddDropdown("EntityFarmPosition", {
         Text = "Position", Values = { "Orbit", "Above", "Behind", "Front", "Left", "Right" },
@@ -3043,6 +3043,194 @@ local function createEntityNavigator(environment)
     return nav
 end
 
+local function createEntityAutoBlock(environment)
+    environment = environment or {}
+    local player = environment.Player or game:GetService("Players").LocalPlayer
+    local storage = environment.ReplicatedStorage or game:GetService("ReplicatedStorage")
+    local clock = environment.Clock or os.clock
+    local guard = { desired = false, owns = false, blocking = false, tracks = {}, attackIds = {}, nextSendAt = 0 }
+    local function attackName(name)
+        name = name:lower()
+        if name:find("idle") or name:find("walk") or name:find("run") or name:find("block")
+            or name:find("stun") or name:find("hurt") or name:find("react") then return false end
+        return name:find("punch") or name:find("slash") or name:find("attack") or name:find("kick")
+            or name:find("heavy") or name:find("smash") or name:find("swing") or name == "dash"
+    end
+    local combat = storage:FindFirstChild("CombatAnimations")
+    if combat then
+        for _, animation in ipairs(combat:GetDescendants()) do
+            if animation:IsA("Animation") and attackName(animation.Name) then
+                local id = animation.AnimationId:match("%d+")
+                if id then guard.attackIds[id] = true end
+            end
+        end
+    end
+    function guard:Visual(character, enabled)
+        if self.track and (not enabled or self.visualCharacter ~= character) then
+            pcall(function() self.track:Stop(.08); self.track:Destroy() end)
+            self.track, self.visualCharacter = nil, nil
+        end
+        if not enabled or self.track or environment.NoVisual then return end
+        pcall(function()
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+            local tool = character and character:FindFirstChild("Melee")
+            local main = tool and tool:FindFirstChild("Main")
+            local util = storage:FindFirstChild("Util")
+            local melee = util and util:FindFirstChild("Melee")
+            local animation = (main and main:FindFirstChild("Block")) or (melee and melee:FindFirstChild("Block"))
+                or (combat and combat:FindFirstChild("Melee") and combat.Melee:FindFirstChild("Block"))
+            if animator and animation then
+                self.track = animator:LoadAnimation(animation)
+                self.visualCharacter = character
+                self.track.Priority = Enum.AnimationPriority.Action3
+                self.track.Looped = true
+                self.track:Play(.08)
+            end
+        end)
+    end
+    local function invoke(enabled)
+        if environment.Invoke then return environment.Invoke(enabled) end
+        local events = storage:FindFirstChild("Events")
+        local remote = events and events:FindFirstChild("Block")
+        assert(remote and remote:IsA("RemoteFunction"), "GPO Block remote unavailable")
+        if enabled then return remote:InvokeServer(true, "Melee", false) end
+        return remote:InvokeServer(false, "Melee")
+    end
+    function guard:Pump()
+        if self.busy then return end
+        local waitTime = self.nextSendAt - clock()
+        if waitTime > 0 then
+            if self.owns and (self.dead or not self.desired) and not self.releaseTimer then
+                self.releaseTimer = task.delay(waitTime + .02, function()
+                    self.releaseTimer = nil
+                    self:Pump()
+                end)
+            end
+            return
+        end
+        local desired = not self.dead and self.desired
+        local character = player.Character
+        if desired then
+            if self.blocking and self.owns and self.meter and self.meter.Parent then return end
+            -- Leave a manually held block under the player's control.
+            if not self.owns and character and character:FindFirstChild("Blocking") then return end
+        elseif not self.owns then return end
+        self.busy = true
+        if desired then self.owns = true end
+        task.spawn(function()
+            local ok, result = pcall(invoke, desired)
+            if desired then
+                local value = character and character:FindFirstChild("Blocking")
+                if typeof(result) == "Instance" and result.Parent then value = result end
+                self.blocking, self.meter = ok and value ~= nil, value
+                self.nextSendAt = clock() + (self.blocking and .15 or .5)
+                if self.blocking then self.confirmedBlocks = (self.confirmedBlocks or 0) + 1 end
+                if not ok then self.lastError = tostring(result) end
+                self:Visual(character, self.blocking and not self.dead and self.desired)
+                if not self.blocking then self.desired = false end
+            else
+                self:Visual(character, false)
+                if ok then
+                    self.owns, self.blocking, self.meter, self.releaseRetries = false, false, nil, 0
+                    self.releases = (self.releases or 0) + 1
+                else
+                    self.lastError = tostring(result)
+                    self.releaseRetries = (self.releaseRetries or 0) + 1
+                end
+                self.nextSendAt = clock() + .1
+            end
+            self.busy = false
+            if self.owns and (self.dead or not self.desired) then
+                task.delay(math.max(.02, self.nextSendAt - clock() + .02), function()
+                    if (self.releaseRetries or 0) < 3 then self:Pump() end
+                end)
+            end
+        end)
+    end
+    function guard:SetWanted(enabled)
+        self.desired = enabled == true and not self.dead
+        self:Pump()
+    end
+    function guard:SetTarget(model)
+        if self.target == model then return end
+        self:SetWanted(false)
+        if self.animationPlayed then self.animationPlayed:Disconnect(); self.animationPlayed = nil end
+        self.target, self.blockUntil, self.nextPredictionAt = model, 0, 0
+        table.clear(self.tracks)
+        local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+        local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+        if not animator then return end
+        local function observe(track)
+            local animation = track.Animation
+            local id = animation and animation.AnimationId:match("%d+")
+            if (id and self.attackIds[id]) or attackName(track.Name)
+                or (animation and attackName(animation.Name)) then
+                local duration = track.Length > 0 and track.Length / math.max(.1, math.abs(track.Speed)) or 1
+                self.tracks[track] = clock() + math.clamp(duration + .5, .3, 8)
+            end
+        end
+        self.animationPlayed = animator.AnimationPlayed:Connect(observe)
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do observe(track) end
+    end
+    function guard:Threat(character, root, attack)
+        local model = self.target
+        local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+        local part = model and (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart)
+        if not model or not model.Parent or not humanoid or humanoid.Health <= 0 or not part then return false end
+        local now = clock()
+        local distance = (part.Position - root.Position).Magnitude
+        if distance > 12 then return false end
+        local stunned = humanoid:GetAttribute("isRagdolled") == true
+            or humanoid:GetState() == Enum.HumanoidStateType.Physics
+        for _, name in ipairs({ "Stun", "HitStun", "Dizzed", "frozen", "PB" }) do
+            local value = model:FindFirstChild(name)
+            if value and (not value:IsA("BoolValue") or value.Value) then stunned = true end
+        end
+        if attack.combo == 5 and (attack.nextAttack or 0) - now > .2 then return true end
+        if stunned then return false end
+        local playing = false
+        for track, deadline in pairs(self.tracks) do
+            if track.IsPlaying and now <= deadline then playing = true
+            else self.tracks[track] = nil; self.blockUntil = math.max(self.blockUntil, now + .2) end
+        end
+        if playing or now < self.blockUntil then return true end
+        for _, name in ipairs({ "Attacking", "IsAttacking", "Swinging", "UsingSkill", "usingSkill" }) do
+            if model:GetAttribute(name) == true then return true end
+        end
+        local info = model:FindFirstChild("Info")
+        local hostile = info and info:FindFirstChild("Hostile")
+        local difference = root.Position - part.Position
+        local facing = difference.Magnitude > .01 and part.CFrame.LookVector:Dot(difference.Unit) or 1
+        if hostile and hostile:IsA("BoolValue") and hostile.Value and distance <= 8 and facing > .25
+            and now >= self.nextPredictionAt then
+            self.blockUntil, self.nextPredictionAt = now + .4, now + 1
+            return true
+        end
+        return false
+    end
+    function guard:Update(character, root, attack, ready)
+        local wanted = ready and self:Threat(character, root, attack)
+        if self.meter and self.meter.Parent and self.meter:IsA("ValueBase") and self.meter.Value <= 0 then
+            wanted = false
+            self.brokenUntil = clock() + 1
+        end
+        if clock() < (self.brokenUntil or 0) then wanted = false end
+        self:SetWanted(wanted)
+        return self.desired or self.owns or self.busy
+            or (character and character:FindFirstChild("Blocking") ~= nil)
+    end
+    function guard:Destroy()
+        if self.dead then return end
+        self:SetTarget(nil)
+        self.dead = true
+        self.desired = false
+        self:Visual(nil, false)
+        self:Pump()
+    end
+    return guard
+end
+
 local function createEntityFarm(options, roster, autoEquip, attack, environment)
     environment = environment or {}
     local player = environment.Player or game:GetService("Players").LocalPlayer
@@ -3054,6 +3242,8 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
     local clock = environment.Clock or os.clock
     local navigator = environment.Navigator or createEntityNavigator(environment)
     farm.Navigator = navigator
+    local autoBlock = environment.AutoBlock or createEntityAutoBlock(environment)
+    farm.AutoBlock = autoBlock
 
     function farm:Character()
         local character = player.Character
@@ -3089,6 +3279,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
     function farm:SetTarget(model)
         if self.target == model then return end
         self.target = model
+        autoBlock:SetTarget(model)
         navigator:Reset()
         self.recovering, self.orbitFollowing = false, false
         self.recoverUntil, self.nextRecoveryAttempt = nil, nil
@@ -3098,7 +3289,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
     function farm:Goal(part, dt)
         local spacing = math.clamp(options.Offset.Value, 2, 5)
         local position = options.Position.Value
-        if position == "Orbit" and self.orbitFollowing and not self.recovering then
+        if position == "Orbit" and self.orbitFollowing and not self.recovering and not self.blocking then
             self.angle = (self.angle + math.rad(options.OrbitSpeed.Value) * math.min(dt or 0, .1)) % (math.pi * 2)
         end
         local offset
@@ -3122,6 +3313,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         return goal, CFrame.lookAt(goal, part.Position, up)
     end
     function farm:ReleaseMovement()
+        autoBlock:SetWanted(false)
         navigator:Reset()
         if self.descendantAdded then self.descendantAdded:Disconnect(); self.descendantAdded = nil end
         local root, humanoid = self.moveRoot, self.moveHumanoid
@@ -3275,6 +3467,8 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         local waypoint, navigating
         if not recovering then waypoint, navigating = navigator:Goal(character, root, humanoid, self.target) end
         if navigating then self.orbitFollowing = false end
+        self.blocking = autoBlock:Update(character, root, attack, not recovering and not navigating)
+        attack:SetPaused(recovering or navigating or self.blocking)
         local goal, rotation = self:Goal(part, dt)
         if navigating then goal = waypoint or root.Position end
         -- Keep the chosen farming position; recovery does not add evasive movement.
@@ -3297,7 +3491,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         if not recovering and not navigating and (root.Position - goal).Magnitude <= .75 then
             self.orbitFollowing = options.Position.Value == "Orbit"
         end
-        attack:SetPaused(recovering or navigating)
+        attack:SetPaused(recovering or navigating or self.blocking)
         humanoid:Move(Vector3.zero, false)
     end
     function farm:Stop()
@@ -3359,6 +3553,7 @@ local function createEntityFarm(options, roster, autoEquip, attack, environment)
         self:Stop()
         for _, connection in ipairs(self.connections) do connection:Disconnect() end
         table.clear(self.connections)
+        autoBlock:Destroy()
         navigator:Destroy()
         overrides:Destroy()
     end
