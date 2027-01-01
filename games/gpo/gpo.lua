@@ -1356,7 +1356,10 @@ local function createPlayerMisc(options)
     function controller:StopTravel(message)
         local route=self.route
         self.route=nil
-        if route and route.humanoid.Parent then route.humanoid:Move(Vector3.zero) end
+        if route and route.humanoid.Parent then
+            if route.root.Parent then route.humanoid:MoveTo(route.root.Position) end
+            route.humanoid:Move(Vector3.zero,false)
+        end
         if not self.dead then
             if travel.Enabled.Value then travel.Enabled:SetValue(false) end
             travel.Status:SetValue(message)
@@ -1380,6 +1383,9 @@ local function createPlayerMisc(options)
             or farmOptions.Enabled.Value or entityFarmOptions.Running.Value then
             return self:StopTravel("Movement busy")
         end
+        if root.Anchored then return self:StopTravel("Root anchored") end
+        if humanoid.PlatformStand then return self:StopTravel("PlatformStand") end
+        if humanoid.WalkSpeed<=0 then return self:StopTravel("WalkSpeed zero") end
         local name=travel.Selected.Value
         local goal=Window.IslandESP and Window.IslandESP.destinations and Window.IslandESP.destinations[name]
         if not goal or not (goal.Magnitude<math.huge) then return self:StopTravel("Select an island") end
@@ -1400,11 +1406,16 @@ local function createPlayerMisc(options)
         if distance<route.best-2 then route.best=distance;route.progress=now end
         if now-route.progress>25 then return self:StopTravel("No progress") end
         if now-route.check>=1.5 then
-            if horizontal(origin-route.position).Magnitude<2 then
+            if horizontal(origin-route.position).Magnitude<math.min(2,humanoid.WalkSpeed*.5) then
                 route.stalls=route.stalls+1
-                if route.stalls>=3 then return self:StopTravel("Blocked") end
-                route.side=-route.side
-                route.detourUntil=now+.7
+                if route.stalls>=4 then
+                    local state=humanoid:GetState().Name
+                    return self:StopTravel((humanoid.MoveDirection.Magnitude<.05 and "No input / " or "Stuck / ")..state)
+                end
+                if route.stalls>=2 then
+                    route.side=-route.side
+                    route.detourUntil=now+1.2
+                end
                 route.nextPlan=0
             else route.stalls=0 end
             route.check=now;route.position=origin
@@ -1415,12 +1426,21 @@ local function createPlayerMisc(options)
             if not route.finish then return self:StopTravel("No clear route") end
             route.start=origin;route.started=now;route.nextPlan=now+.35
             route.length=(route.finish-origin).Magnitude
-            travel.Status:SetValue(("%d studs"):format(math.ceil(distance)))
+            local prefix=route.stalls==0 and "" or (route.stalls==1 and "Retry / " or "Detour / ")
+            travel.Status:SetValue(prefix..("%d studs"):format(math.ceil(distance)))
         end
         local alpha=math.min(1,(4+(now-route.started)*humanoid.WalkSpeed)/route.length)
+        local leg=horizontal(route.finish-origin)
         local offset=horizontal(route.start:Lerp(route.finish,alpha)-origin)
-        if offset.Magnitude<.5 then route.nextPlan=0;return end
-        humanoid:Move(offset.Unit,false)
+        if offset:Dot(leg)<=0 or offset.Magnitude<2 then
+            route.nextPlan=0
+            offset=leg
+        end
+        if route.stalls==1 then
+            me:Move(offset.Unit,false)
+        else
+            humanoid:MoveTo(origin+offset)
+        end
     end
     function controller:Update()
         if self.dead then return end
@@ -1468,11 +1488,14 @@ local function createPlayerMisc(options)
     end) end
     controller:BindCharacter(me.Character)
     local elapsed=0
-    table.insert(controller.connections,run.PreSimulation:Connect(function(dt)
+    local travelKey="IslandTween_"..game:GetService("HttpService"):GenerateGUID(false)
+    run:BindToRenderStep(travelKey,Enum.RenderPriority.Last.Value-1,function()
         if travel.Enabled.Value or controller.route then
             local ok,err=pcall(controller.TravelStep,controller)
             if not ok then controller:StopTravel("Route error");warn(err) end
         end
+    end)
+    table.insert(controller.connections,run.PreSimulation:Connect(function(dt)
         controller:Update()
         elapsed+=dt
         if elapsed>=1 then elapsed=0;controller:EnsureHooks() end
@@ -1480,6 +1503,7 @@ local function createPlayerMisc(options)
     function controller:Destroy()
         if self.dead then return end
         self.dead=true
+        run:UnbindFromRenderStep(travelKey)
         self:StopTravel("Stopped")
         for _,connection in ipairs(self.connections) do connection:Disconnect() end
         if self.water then self.water:Destroy();self.water=nil end
