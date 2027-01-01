@@ -137,13 +137,321 @@ local function buildSystemTabs(Tabs)
     Tabs.Profiles:BuildProfiles()
 end
 
+local function buildLobbyMenu(page)
+    local Players = game:GetService("Players")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local player = Players.LocalPlayer
+    local alive, applying = true, false
+    local autoThread, applyThread
+    local playInFlight = false
+    local controls, pending, baseline = {}, {}, {}
+    local definitions = {}
+
+    Window.gui.Destroying:Once(function()
+        alive = false
+        if autoThread then pcall(task.cancel, autoThread); autoThread = nil end
+        if applyThread then pcall(task.cancel, applyThread); applyThread = nil end
+    end)
+
+    local lobby = page:AddLeftSection("Lobby", "gpo-lobby")
+    local autoPlay = lobby:AddToggle("LobbyAutoPlay", {
+        Text = "Auto Play", Default = false, Save = false,
+        Tooltip = "Automatically presses Play when the lobby is ready.",
+    })
+    local appearance = page:AddLeftSection("Customization", "user-pen")
+    local body = page:AddRightSection("Body", "sliders-horizontal")
+    local colors = page:AddRightSection("Colors", "palette")
+    local apply = colors:AddButton({
+        Id = "LobbyApplyCustomization", Text = "Apply", Icon = "check", Style = "Primary",
+    })
+    apply:SetDisabled(true)
+
+    local stats = ReplicatedStorage:WaitForChild("Stats" .. player.Name, 30)
+    local customization = stats and stats:WaitForChild("Customization", 30)
+    local events = ReplicatedStorage:WaitForChild("Events", 15)
+    local setRemote = events and events:WaitForChild("set", 15)
+    if not alive then return end
+    if not customization or not setRemote then
+        appearance:AddLabel("Character data has not loaded. Run Aetheris again.")
+        return
+    end
+
+    local modules = ReplicatedStorage:WaitForChild("Modules", 15)
+    local client = modules and modules:WaitForChild("Client", 15)
+    local controllerModule = client and client:WaitForChild("UIController", 15)
+    local controller, menuLoading, menuModule, previewRoot
+    pcall(function()
+        controller = require(controllerModule)
+        menuLoading = require(client.MenuLoading)
+        previewRoot = controllerModule.Guis.Core.Customization
+        menuModule = require(controllerModule.Guis.Core.Menu)
+    end)
+
+    autoPlay:OnChanged(function(enabled)
+        if autoThread then pcall(task.cancel, autoThread); autoThread = nil end
+        if not enabled or not alive then return end
+        autoThread = task.spawn(function()
+            local nextAttempt = 0
+            while alive and autoPlay.Value do
+                if not applying and not playInFlight and os.clock() >= nextAttempt and controller and menuModule
+                    and menuModule.Initialized and not controller.Busy
+                    and (not menuLoading or not menuLoading.IsTeleporting()) then
+                    local gui = player:FindFirstChild("PlayerGui")
+                    local start = gui and gui:FindFirstChild("Start")
+                    local menu = start and start:FindFirstChild("Menu")
+                    local main = menu and menu:FindFirstChild("Main")
+                    local button = main and main:FindFirstChild("PlayButton")
+                    local splash = start and start:FindFirstChild("StartScreen")
+                    if start and start.Enabled and _G.loadingFinished
+                        and ((splash and splash.Visible) or controller.CurrentlyIn ~= "Menu") then
+                        playInFlight = true
+                        task.spawn(function()
+                            local ok, err = pcall(controller.UIUtils.OpenPage, controller, "Menu")
+                            playInFlight = false
+                            if not ok then warn("[Aetheris GPO] Open lobby: " .. tostring(err)) end
+                        end)
+                    elseif start and start.Enabled and menu and menu.Visible and button
+                        and button.Visible and button.Interactable and controller.CurrentlyIn == "Menu" then
+                        nextAttempt = os.clock() + 12
+                        -- Use the same action as the game's Play button, including its teleport screen.
+                        playInFlight = true
+                        task.spawn(function()
+                            local ok, err = pcall(menuModule.ButtonFunctions.PlayButton, controller)
+                            playInFlight = false
+                            if not ok then warn("[Aetheris GPO] Auto Play: " .. tostring(err)) end
+                        end)
+                    end
+                end
+                task.wait(0.5)
+            end
+            autoThread = nil
+        end)
+    end)
+
+    local assets = ReplicatedStorage:WaitForChild("Customizaion", 15)
+    local owned = {}
+    local packs = {
+        { id = 11023931, eyes = 7, mouths = 7 },
+        { id = 1785529928, eyes = 9, mouths = 9 },
+        { id = 1786028276, eyes = 8, mouths = 8 },
+    }
+    local ownershipRemaining = #packs
+    for index, pack in ipairs(packs) do
+        task.spawn(function()
+            local ok, result = pcall(function()
+                return game:GetService("MarketplaceService"):UserOwnsGamePassAsync(player.UserId, pack.id)
+            end)
+            owned[index] = ok and result == true
+            ownershipRemaining -= 1
+        end)
+    end
+    local ownershipDeadline = os.clock() + 8
+    while alive and ownershipRemaining > 0 and os.clock() < ownershipDeadline do task.wait(0.05) end
+    if not alive then return end
+
+    local function availableIds(folderName, maximum, field)
+        local ids, seen = {}, {}
+        local folder = assets and assets:FindFirstChild(folderName)
+        if folder then
+            for _, item in ipairs(folder:GetChildren()) do
+                local id = tonumber(item.Name:match("^" .. folderName .. "(%d+)$"))
+                if id and id >= 1 and id <= maximum then seen[id] = true end
+            end
+        end
+        if field == "Eye" or field == "Mouth" then
+            local start = field == "Eye" and 74 or 36
+            for index, pack in ipairs(packs) do
+                local count = field == "Eye" and pack.eyes or pack.mouths
+                if not owned[index] then
+                    for id = start + 1, start + count do seen[id] = nil end
+                end
+                start += count
+            end
+        end
+        -- Preserve special IDs already worn without presenting missing catalog entries.
+        local current = customization:FindFirstChild(field)
+        if current then seen[current.Value] = true end
+        for id in pairs(seen) do table.insert(ids, id) end
+        table.sort(ids)
+        return ids
+    end
+
+    local function register(field, control, definition)
+        controls[field], pending[field] = control, control.Value
+        baseline[field] = customization[field].Value
+        definition.key, definition.control = field, control
+        table.insert(definitions, definition)
+        control:OnChanged(function(value) pending[field] = value end)
+        Window:watch(customization[field].Changed, function(value)
+            if not alive or applying then return end
+            local clean = pending[field] == baseline[field]
+            baseline[field] = value
+            if clean then
+                control:SetValue(value, nil, true)
+                pending[field] = control.Value
+            end
+        end)
+    end
+
+    local function slider(section, field, text, minimum, maximum, ids, moduleName, argument)
+        local valueObject = customization:WaitForChild(field, 10)
+        if not valueObject or not alive then return end
+        local current = valueObject.Value
+        minimum, maximum = math.min(minimum, current), math.max(maximum, current)
+        local control = section:AddSlider("LobbyCustom_" .. field, {
+            Text = text, Min = minimum, Max = maximum, Default = current, Increment = 1, Save = false,
+        })
+        if ids and #ids > 0 then
+            local normalize = control.normalize
+            function control:normalize(value)
+                value = normalize(self, value)
+                local nearest, distance = ids[1], math.huge
+                for _, id in ipairs(ids) do
+                    local delta = math.abs(id - value)
+                    if delta < distance then nearest, distance = id, delta end
+                end
+                return nearest
+            end
+        end
+        register(field, control, { module = moduleName, argument = argument })
+    end
+
+    local totalHair = tonumber(workspace:GetAttribute("TotalHairs")) or 256
+    for _, definition in ipairs({
+        { "Hair1", "Primary hair", "Hair", totalHair, "Hair", "1" },
+        { "Hair2", "Secondary hair", "Hair", totalHair, "Hair", "2" },
+        { "Shirt", "Shirt", "Shirt", 24, "Clothing", "Shirt" },
+        { "Pants", "Pants", "Pants", 22, "Clothing", "Pants" },
+        { "Shoe", "Shoes", "Shoe", 12, "Shoe" },
+        { "Eye", "Eyes", "Eye", 98, "Facal", "Eye" },
+        { "Mouth", "Mouth", "Mouth", 60, "Facal", "Mouth" },
+    }) do
+        local field, text, folderName, max, preview, argument = unpack(definition)
+        local ids = availableIds(folderName, max, field)
+        slider(appearance, field, text, ids[1] or 1, ids[#ids] or max, ids, preview, argument)
+    end
+
+    local skinMin, skinMax = 1, 7
+    pcall(function()
+        skinMin, skinMax = require(modules.Shared.RaceRollRates).skinRange(customization.Race.Value)
+    end)
+    slider(body, "SkinColor", "Skin", skinMin, skinMax, nil, "Skin")
+    slider(body, "Height", "Height", 9, 11, nil, "BodyScale", "Height")
+    slider(body, "Width", "Width", 8, 11, nil, "BodyScale", "Width")
+    slider(body, "Depth", "Depth", 9, 11, nil, "BodyScale", "Depth")
+
+    -- Keep Apply after every color field, at the end of the section.
+    for _, entry in ipairs({
+        { "Hair1Color", "Primary hair", "Hair1" }, { "Hair2Color", "Secondary hair", "Hair2" },
+        { "ShirtPri", "Primary shirt", "Shirt" }, { "ShirtSec", "Secondary shirt", "Shirt" },
+        { "PantsPri", "Primary pants", "Pants" }, { "PantsSec", "Secondary pants", "Pants" },
+        { "ShoeColor", "Shoes", "Shoe" },
+    }) do
+        local field, text, previewKey = unpack(entry)
+        local valueObject = customization:FindFirstChild(field)
+        if valueObject and valueObject:IsA("Color3Value") then
+            local control = colors:AddColorPicker("LobbyCustom_" .. field, {
+                Text = text, Default = valueObject.Value, Save = false,
+            })
+            register(field, control, { previewKey = previewKey })
+        end
+    end
+    -- Section rows determine order; move the existing Apply button below its fields.
+    for index, row in ipairs(colors.rows) do
+        if row == apply then table.remove(colors.rows, index); break end
+    end
+    table.insert(colors.rows, apply)
+    colors:layout()
+    apply:SetDisabled(false)
+    apply.opts.Callback = function()
+        if applying or not alive then return end
+        local snapshot, changed = {}, {}
+        for _, definition in ipairs(definitions) do
+            local key = definition.key
+            snapshot[key] = pending[key]
+            if customization[key].Value ~= snapshot[key] then table.insert(changed, definition) end
+        end
+        if #changed == 0 then
+            Window:Notify("Customization", "Your character already wears these settings.")
+            return
+        end
+        applying = true
+        apply:SetDisabled(true)
+        for _, control in pairs(controls) do control:SetDisabled(true) end
+        applyThread = task.spawn(function()
+            local ok, err = pcall(function()
+                for _, definition in ipairs(changed) do
+                    if not alive then return end
+                    setRemote:FireServer(definition.key, snapshot[definition.key])
+                    task.wait(0.12)
+                end
+            end)
+            local deadline = os.clock() + 5
+            local rejected = {}
+            repeat
+                table.clear(rejected)
+                for _, definition in ipairs(changed) do
+                    if customization[definition.key].Value ~= snapshot[definition.key] then
+                        table.insert(rejected, definition.key)
+                    end
+                end
+                if #rejected == 0 or not alive or not ok then break end
+                task.wait(0.1)
+            until os.clock() >= deadline
+            if not alive then return end
+
+            local previewFields = {}
+            for _, definition in ipairs(changed) do
+                local key = definition.key
+                if customization[key].Value == snapshot[key] then
+                    previewFields[definition.previewKey or key] = true
+                end
+            end
+            for _, definition in ipairs(definitions) do
+                baseline[definition.key] = customization[definition.key].Value
+                definition.control:SetDisabled(false)
+            end
+            applying = false
+            applyThread = nil
+            apply:SetDisabled(false)
+            if not ok then
+                warn("[Aetheris GPO] Apply: " .. tostring(err))
+                Window:Notify("Customization", "Apply was interrupted. Press Apply to retry remaining changes.")
+            elseif #rejected > 0 then
+                Window:Notify("Customization", "Some settings were not accepted: " .. table.concat(rejected, ", "))
+            else
+                Window:Notify("Customization", "All selected settings applied.")
+            end
+            -- Game preview modules run separately so they cannot change the UI task's capabilities.
+            task.spawn(function()
+                if not alive then return end
+                -- The lobby renders cosmetics on the client after the server accepts each value.
+                if previewRoot and player.Character then
+                    for _, definition in ipairs(definitions) do
+                        if definition.module and previewFields[definition.key] then
+                            local previewOK, previewError = pcall(function()
+                                require(previewRoot[definition.module]):Apply(
+                                    customization[definition.key].Value, definition.argument)
+                            end)
+                        if not previewOK then
+                            warn("[Aetheris GPO] Customization preview: " .. tostring(previewError))
+                        end
+                    end
+                end
+            end
+            end)
+        end)
+    end
+end
+
 -- Lobby navigation and settings load without initializing world features.
 if game.PlaceId == GPO_LOBBY_PLACE_ID then
     local tabs = {}
     tabs.Main = Window:AddTabGroup("Main", "layout-grid", "General")
-    tabs.Lobby = tabs.Main:AddTab("Lobby", "gpo-lobby")
+    tabs.Lobby = tabs.Main:AddTab("Lobby Menu", "gpo-lobby")
     tabs.Profiles = Window:AddTab("Profiles", "user-pen", "System")
     tabs.Preferences = Window:AddTab("Preferences", "user-cog", "System")
+    buildLobbyMenu(tabs.Lobby)
     buildSystemTabs(tabs)
     tabs.Main:SetFolded(false, true)
     Window:SelectTab(tabs.Main, tabs.Lobby)
